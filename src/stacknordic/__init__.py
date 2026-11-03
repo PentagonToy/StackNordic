@@ -17,7 +17,7 @@ from .openfoam.write import ComputedFields
 from .postprocess import Postprocess, PostprocessOperation
 from .reconstruction import Reconstruction, reconstruct
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 OpenFOAM = openfoam
 

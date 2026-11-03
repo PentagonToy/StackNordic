@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-11-03
 
 - Replace Onsaemiro with Hedgehogs for progress reporting, preserving the final display in terminals and notebooks.
+- Include explicitly selected time zero when reconstructing into a new destination.
+- Export a uniform first field from reconstructed cases using the mesh to determine the cell count.
+- Add installation and case-to-dataset guides and consolidate the API reference.
 
 ## 0.1.0 - 2026-09-27
 

@@ -53,6 +53,8 @@ See the [uv installation guide](https://docs.astral.sh/uv/getting-started/instal
 
 </details>
 
+StackNordic 0.1.1 uses Hedgehogs for progress displays. To update an existing installation in the active environment, run `uv pip install --upgrade stacknordic` or `python -m pip install --upgrade stacknordic`.
+
 ## 2. Check the installation
 
 ```console
