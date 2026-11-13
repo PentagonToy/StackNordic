@@ -5,25 +5,11 @@
 
 # StackNordic documentation
 
-StackNordic reconstructs stored OpenFOAM results and prepares datasets for DNS, LES and machine learning. It operates independently of FoamNordic, which owns solver execution and resident model coupling.
-
-| Area | Use it for |
+| Task | Guide |
 | --- | --- |
-| [Installation](installation.md) | Package setup, environment checks and OpenFOAM requirements |
-| [Worked example](tutorials/case-to-dataset.md) | Inspect a case, export U/p and package Cartesian data |
-| [Python API](api/README.md) | Inspect cases, reconstruct times, export arrays and reduce datasets |
-| [Architecture](architecture/principles.md) | Ownership, stored-data layout and physical reduction rules |
-| [Developer guide](developer/verification.md) | Select checks for source changes |
-| [Validation](benchmarks/README.md) | Numerical parity and measured performance |
-
-## Reading paths
-
-| Goal | Start here | Continue with |
-| --- | --- | --- |
-| Inspect or reconstruct a case | [OpenFOAM cases](api/openfoam.md) | [Stored-data layout](architecture/data-layout.md) |
-| Export fields and build a time series | [Dataset export and storage](api/dataset.md) | [Dataset workflow](architecture/workflow.md) |
-| Compute combustion fields | [Field computation](api/fields.md#field-computing) | [Filtering](api/filtering.md) |
-| Filter DNS results for LES analysis | [Filtering](api/filtering.md) | [Reduction rules](architecture/workflow.md#reduction-rules) |
-| Change or validate an implementation | [Verification](developer/verification.md) | [Validation records](benchmarks/README.md) |
-
-The [shared documentation site](https://pentagontoy.github.io/FoamNordic/stacknordic/) provides navigation and search. Return to the [project README](../README.md) for a reconstruction example.
+| Install Python and configure OpenFOAM | [Installation](installation.md) |
+| Inspect or reconstruct a stored case | [OpenFOAM cases](api/openfoam.md) |
+| Export fields, package snapshots or compile HDF5 | [Case-to-dataset example](tutorials/case-to-dataset.md) and [dataset API](api/dataset.md) |
+| Compute fields, filter or downsample data | [Field operations](api/fields.md) and [filtering](api/filtering.md) |
+| Check input layouts and reduction rules | [Architecture](architecture/principles.md) |
+| Verify numerical results or performance | [Validation](benchmarks/README.md) and [developer checks](developer/verification.md) |

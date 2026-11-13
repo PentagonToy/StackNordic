@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Reuse resolved mesh addressing files during parallel dataset export.
+- Read bounded headers and reduce copies when decoding binary fields.
+- Reuse the root boundary map when staging decomposed cases for OpenFOAM.com reconstruction.
+
 ## 0.1.1 - 2026-11-03
 
 - Replace Onsaemiro with Hedgehogs for progress reporting, preserving the final display in terminals and notebooks.
