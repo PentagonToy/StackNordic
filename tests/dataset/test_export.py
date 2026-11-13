@@ -163,6 +163,7 @@ def test_decodes_label_payload() -> None:
 def test_decodes_binary_volume_field() -> None:
     values = np.asarray([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype="<f8")
     payload = (
+        b"/* FoamFile { class ignored; } */\n"
         b"FoamFile\n{\n"
         b"    format binary;\n"
         b'    arch "LSB;label=32;scalar=64";\n'
@@ -176,6 +177,8 @@ def test_decodes_binary_volume_field() -> None:
 
     assert decoded.field_class == "volVectorField"
     np.testing.assert_array_equal(decoded.values, values)
+    commented = payload.replace(b"    class volVectorField;", b"    class /* field */ volVectorField;")
+    np.testing.assert_array_equal(read_field_payload(commented).values, values)
 
 
 def test_direct_export_restores_global_cell_order(tmp_path: Path) -> None:
@@ -449,12 +452,16 @@ def test_time_local_addressing_replaces_constant_mapping(tmp_path: Path) -> None
         case_dir=case,
         output_dir=tmp_path / "dataset",
         fields={"p": "P"},
-        times=[0.2],
+        times=[0.1, 0.2],
         mode="direct",
+        n_jobs=2,
     )
 
     np.testing.assert_array_equal(
-        np.fromfile(tmp_path / "dataset/data/P_id000.dat", "float32"), [300, 400]
+        np.fromfile(tmp_path / "dataset/data/P_id000.dat", "float32"), [200, 100]
+    )
+    np.testing.assert_array_equal(
+        np.fromfile(tmp_path / "dataset/data/P_id001.dat", "float32"), [300, 400]
     )
     info = json.loads((tmp_path / "dataset/info.json").read_text())
     assert info["global"]["layout"] == "cells"

@@ -7,10 +7,11 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from time import perf_counter
 
@@ -120,11 +121,16 @@ def _processor_directories(case_dir: Path) -> tuple[tuple[Path, ...], int, bool]
 
 
 def _source_identity(case_dir: Path, processors: tuple[Path, ...]) -> tuple[str, tuple[str, ...]]:
+    initial_directory = processors[0] / "0"
     candidates = [case_dir / "system/controlDict"]
-    for field in ("U", "p", "T"):
-        candidates.append(processors[0] / "0" / field)
-    payloads = [path.read_bytes()[:8192] for path in candidates if path.is_file()]
-    joined = b"\n".join(payloads).lower()
+    candidates.extend(initial_directory / field for field in ("U", "p", "T"))
+    headers = []
+    for path in candidates:
+        if path.is_file():
+            with path.open("rb") as stream:
+                headers.append(stream.read(8192))
+
+    joined = b"\n".join(headers).lower()
     if b"openfoam.org" in joined or b"openfoam foundation" in joined:
         family = "foundation"
     elif b"openfoam.com" in joined:
@@ -133,9 +139,10 @@ def _source_identity(case_dir: Path, processors: tuple[Path, ...]) -> tuple[str,
         family = "unknown"
     versions = {
         match.group(1).decode("ascii", errors="replace").strip()
-        for payload in payloads
-        for match in _VERSION.finditer(payload)
+        for header in headers
+        for match in _VERSION.finditer(header)
     }
+
     return family, tuple(sorted(versions))
 
 
@@ -285,9 +292,9 @@ def _boundary_patches(path: Path) -> tuple[tuple[str, str], ...]:
     return tuple(patches)
 
 
-def _write_boundary_addressing(source_case: Path, processor: Path, destination: Path) -> None:
-    root_patches = _boundary_patches(source_case / "constant/polyMesh/boundary")
-    root_indices = {name: index for index, (name, _) in enumerate(root_patches)}
+def _write_boundary_addressing(
+    root_indices: dict[str, int], processor: Path, destination: Path
+) -> None:
     processor_patches = _boundary_patches(processor / "constant/polyMesh/boundary")
     addressing = []
     for name, patch_type in processor_patches:
@@ -312,10 +319,10 @@ def _write_boundary_addressing(source_case: Path, processor: Path, destination: 
 
 
 def _link_processor_view(
-    source_case: Path,
     processor: Path,
     destination: Path,
     runtime_family: str,
+    root_boundary_indices: Callable[[], dict[str, int]],
 ) -> None:
     destination.mkdir()
     for entry in processor.iterdir():
@@ -344,11 +351,16 @@ def _link_processor_view(
     if source_addressing.is_file():
         destination_addressing.symlink_to(source_addressing)
     elif runtime_family == "esi":
-        _write_boundary_addressing(source_case, processor, destination_addressing)
+        _write_boundary_addressing(root_boundary_indices(), processor, destination_addressing)
 
 
 @contextmanager
 def _staging_case(case_dir: Path, staging_parent: Path, runtime_family: str):
+    @cache
+    def root_boundary_indices() -> dict[str, int]:
+        patches = _boundary_patches(case_dir / "constant/polyMesh/boundary")
+        return {name: index for index, (name, _) in enumerate(patches)}
+
     stage = Path(tempfile.mkdtemp(prefix=".stacknordic-reconstruct-", dir=staging_parent))
     try:
         (stage / "system").mkdir()
@@ -369,10 +381,10 @@ def _staging_case(case_dir: Path, staging_parent: Path, runtime_family: str):
                 (stage / processor.name).symlink_to(processor, target_is_directory=True)
             else:
                 _link_processor_view(
-                    case_dir,
                     processor,
                     stage / processor.name,
                     runtime_family,
+                    root_boundary_indices,
                 )
         yield stage
     finally:

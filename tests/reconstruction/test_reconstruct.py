@@ -234,18 +234,22 @@ def test_time_list_selects_exact_values_even_with_two_entries() -> None:
     assert select_times(available, [0.1, 0.3]) == (0.1, 0.3)
 
 
-def test_generates_foundation_boundary_addressing(tmp_path: Path) -> None:
+def test_generates_foundation_boundary_addressing(tmp_path: Path, monkeypatch) -> None:
     case_dir = _case(tmp_path)
-    destination = tmp_path / "boundaryProcAddressing"
+    parsed_paths = []
+    parse_boundary = reconstruction._boundary_patches
 
-    reconstruction._write_boundary_addressing(
-        case_dir,
-        case_dir / "processor0",
-        destination,
-    )
+    def track_boundary(path):
+        parsed_paths.append(path)
+        return parse_boundary(path)
 
-    payload = destination.read_text(encoding="utf-8")
-    assert "2\n(\n0\n-1\n)" in payload
+    monkeypatch.setattr(reconstruction, "_boundary_patches", track_boundary)
+    with reconstruction._staging_case(case_dir, tmp_path, "esi") as stage:
+        for rank in range(2):
+            destination = stage / f"processor{rank}/constant/polyMesh/boundaryProcAddressing"
+            assert "2\n(\n0\n-1\n)" in destination.read_text(encoding="utf-8")
+
+    assert parsed_paths.count(case_dir / "constant/polyMesh/boundary") == 1
 
 
 @pytest.mark.parametrize("n_jobs", [0, -2, True])

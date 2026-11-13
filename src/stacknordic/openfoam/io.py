@@ -21,6 +21,10 @@ class FieldData:
 
 
 _COMMENTS = re.compile(rb"/\*.*?\*/|//[^\n]*", re.DOTALL)
+_PLAIN_HEADER = re.compile(
+    rb"\s*+(?:(?>/\*.*?\*/|//[^\n]*\n)\s*+)*+FoamFile\s*\{([^/{}]*)\}",
+    re.DOTALL,
+)
 _COMPONENTS = {
     b"scalar": 1,
     b"sphericalTensor": 1,
@@ -32,6 +36,7 @@ _NONUNIFORM = re.compile(
     rb"\b(?:internalField\s+)?nonuniform\s+"
     rb"List<(scalar|sphericalTensor|vector|symmTensor|tensor)>\s+(\d+)\s*\("
 )
+_BINARY_TERMINATOR = re.compile(rb"\s*\)\s*;?")
 
 
 def _block(payload: bytes, name: bytes) -> bytes | None:
@@ -73,7 +78,9 @@ def _entry(block: bytes, name: bytes) -> str | None:
 
 
 def _header(payload: bytes) -> tuple[str, str, str | None]:
-    header = _block(_COMMENTS.sub(b" ", payload), b"FoamFile")
+    # Common headers need no comment stripping across the field payload
+    match = _PLAIN_HEADER.match(payload, 0, 8192)
+    header = match.group(1) if match else _block(_COMMENTS.sub(b" ", payload), b"FoamFile")
     if header is None:
         raise OpenFOAMDecodeError("data is missing its FoamFile dictionary")
     field_class = _entry(header, b"class")
@@ -107,14 +114,14 @@ def _binary_values(
         starts = (start + 2, start)
     elif payload[start : start + 1] == b"\n":
         starts = (start + 1, start)
+    count_values = count * components
     for dtype in _binary_dtypes(arch, kind):
-        size = count * components * dtype.itemsize
+        size = count_values * dtype.itemsize
         for data_start in starts:
             data_end = data_start + size
-            if re.match(rb"\s*\)\s*;?", payload[data_end:]) is not None:
-                return np.frombuffer(payload[data_start:data_end], dtype=dtype).astype(
-                    dtype.newbyteorder("="), copy=True
-                )
+            if _BINARY_TERMINATOR.match(payload, data_end) is not None:
+                values = np.frombuffer(payload, dtype=dtype, count=count_values, offset=data_start)
+                return values.astype(dtype.newbyteorder("="), copy=True)
     raise OpenFOAMDecodeError("binary list byte count does not match its declaration")
 
 

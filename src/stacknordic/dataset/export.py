@@ -245,10 +245,13 @@ def _processor_payloads(source: _Source, path: Path):
     yield source.first_rank, path.read_bytes()
 
 
-def _addressing(sources: tuple[_Source, ...], time_value: float) -> dict[int, np.ndarray]:
+def _addressing(
+    sources: tuple[_Source, ...],
+    time_value: float,
+    paths: tuple[Path, ...],
+) -> dict[int, np.ndarray]:
     result: dict[int, np.ndarray] = {}
-    for source in sources:
-        path = _mesh_file(source, time_value, "cellProcAddressing")
+    for source, path in zip(sources, paths, strict=True):
         for rank, payload in _processor_payloads(source, path):
             result[rank] = read_label_payload(payload)
     expected = set(range(max(result) + 1))
@@ -273,19 +276,18 @@ def _global_cell_count(addressing: Mapping[int, np.ndarray]) -> int:
     return count
 
 
-def _addressing_key(sources: tuple[_Source, ...], time_value: float) -> tuple[str, ...]:
-    """Identify one mesh generation by its exact addressing files."""
-
-    return tuple(str(_mesh_file(source, time_value, "cellProcAddressing").resolve()) for source in sources)
+def _addressing_paths(sources: tuple[_Source, ...], time_value: float) -> tuple[Path, ...]:
+    return tuple(_mesh_file(source, time_value, "cellProcAddressing") for source in sources)
 
 
 def _store_addressing_index(
     sources: tuple[_Source, ...],
     time_value: float,
+    paths: tuple[Path, ...],
     work_dir: Path,
     index: int,
 ) -> _AddressingIndex:
-    addressing = _addressing(sources, time_value)
+    addressing = _addressing(sources, time_value, paths)
     global_count = _global_cell_count(addressing)
     ranks = tuple(sorted(addressing))
     if ranks != tuple(range(len(ranks))):
@@ -301,8 +303,8 @@ def _store_addressing_index(
         output.flush()
     finally:
         del output
-    for source in sources:
-        _release_file_cache(_mesh_file(source, time_value, "cellProcAddressing"))
+    for source_path in paths:
+        _release_file_cache(source_path)
     return _AddressingIndex(path=path, offsets=tuple(offsets), global_count=global_count)
 
 
@@ -608,7 +610,7 @@ def _write_snapshot(
     snapshot_id: int,
     density_mixture: PerfectGasMixture | None,
 ) -> tuple[dict[str, object], int]:
-    addressing = _addressing(sources, time_value)
+    addressing = _addressing(sources, time_value, _addressing_paths(sources, time_value))
     global_count = _global_cell_count(addressing)
     local: dict[str, object] = {"id": snapshot_id, "time [s]": time_value}
     for field_name, output_names in fields:
@@ -704,18 +706,15 @@ def _mesh_varies(sources: tuple[_Source, ...], selected_times: tuple[float, ...]
 
 def _estimated_worker_bytes(
     available: Mapping[float, _TimeLayout],
-    selected_times: tuple[float, ...],
+    addressing_paths: Mapping[float, tuple[Path, ...]],
     fields: tuple[tuple[str, tuple[str, ...]], ...],
     density_mixture: PerfectGasMixture | None,
 ) -> int:
     largest = 0
-    for value in selected_times:
+    for value, mesh_paths in addressing_paths.items():
         time_name = available[value]
         sources = time_name.sources
-        addressing_bytes = sum(
-            _mesh_file(source, value, "cellProcAddressing").stat().st_size
-            for source in sources
-        )
+        addressing_bytes = sum(path.stat().st_size for path in mesh_paths)
         sizes: list[int] = []
         for field, _ in fields:
             paths = tuple(source.path / time_name.name / field for source in sources)
@@ -851,11 +850,7 @@ def export(
             if value in root_times
             and all((export_case / root_times[value] / name).is_file() for name, _ in selected_fields)
         } if mode == "direct" else set(selected_times)
-        estimated_worker_bytes = (
-            _estimated_worker_bytes(layouts, selected_times, selected_fields, density_mixture)
-            if layouts is not None and not reconstructed_times
-            else None
-        )
+        estimated_worker_bytes = None
         data_dir = stage / "data"
         grid_dir = stage / "grid"
         data_dir.mkdir()
@@ -865,12 +860,19 @@ def export(
             assert layouts is not None
             work_dir = stage / ".work"
             work_dir.mkdir()
-            addressing_cache: dict[tuple[str, ...], _AddressingIndex] = {}
+            addressing_paths = {
+                value: _addressing_paths(layouts[value].sources, value) for value in selected_times
+            }
+            estimated_worker_bytes = _estimated_worker_bytes(
+                layouts, addressing_paths, selected_fields, density_mixture
+            )
+            addressing_cache: dict[tuple[Path, ...], _AddressingIndex] = {}
             tasks: list[_DirectFieldTask] = []
             derived_tasks: list[_DirectFieldTask] = []
             for snapshot_id, value in enumerate(selected_times):
                 layout = layouts[value]
-                key = _addressing_key(layout.sources, value)
+                paths = addressing_paths[value]
+                key = tuple(path.resolve() for path in paths)
                 addressing = addressing_cache.get(key)
                 if addressing is None:
                     if progress:
@@ -882,6 +884,7 @@ def export(
                     addressing = _store_addressing_index(
                         layout.sources,
                         value,
+                        paths,
                         work_dir,
                         len(addressing_cache),
                     )
@@ -900,11 +903,11 @@ def export(
                         snapshot_id=snapshot_id,
                         density_mixture=density_mixture,
                     )
-                    missing = any(
+                    derive_density = field_name == "rho" and any(
                         not (source.path / layout.name / field_name).is_file()
                         for source in layout.sources
                     )
-                    target = derived_tasks if field_name == "rho" and missing else tasks
+                    target = derived_tasks if derive_density else tasks
                     target.append(field_task)
             tasks.extend(derived_tasks)
             workers = _export_workers(n_jobs, len(tasks), estimated_worker_bytes)
