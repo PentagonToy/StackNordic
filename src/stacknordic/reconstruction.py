@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import shutil
 import subprocess
@@ -17,13 +16,16 @@ from time import perf_counter
 
 from ._progress import finish_progress, start_progress
 from .openfoam.environment import _Toolchain, toolchain
+from .openfoam.layout import (
+    banner_versions,
+    numeric_directories,
+    processor_directories,
+    source_identity,
+)
 from .resources import workers as _workers
 from .selection import TimeSelection
 from .selection import select_times as _select_times
 
-_PROCESSOR = re.compile(r"processor(\d+)$")
-_PROCESSORS = re.compile(r"processors(\d+)(?:_(\d+)-(\d+))?$")
-_VERSION = re.compile(rb"\bVersion\s*:\s*([A-Za-z0-9_.+-]+)")
 _BOUNDARY_COUNT = re.compile(r"\b(\d+)\s*\(")
 
 
@@ -63,89 +65,6 @@ class Reconstruction:
     elapsed_seconds: float
 
 
-def _numeric_directories(directory: Path) -> dict[float, str]:
-    result: dict[float, str] = {}
-    for path in directory.iterdir():
-        if not path.is_dir():
-            continue
-        try:
-            value = float(path.name)
-        except ValueError:
-            continue
-        if not math.isfinite(value):
-            continue
-        if value in result and result[value] != path.name:
-            raise ValueError(
-                f"OpenFOAM directory {directory} contains duplicate physical time {value:g}"
-            )
-        result[value] = path.name
-    return result
-
-
-def _processor_directories(case_dir: Path) -> tuple[tuple[Path, ...], int, bool]:
-    indexed = []
-    collated: dict[int, list[tuple[int, int, Path]]] = {}
-    for path in case_dir.iterdir():
-        match = _PROCESSOR.fullmatch(path.name)
-        if path.is_dir() and match is not None:
-            indexed.append((int(match.group(1)), path))
-            continue
-        grouped = _PROCESSORS.fullmatch(path.name)
-        if path.is_dir() and grouped is not None:
-            total = int(grouped.group(1))
-            first = int(grouped.group(2) or 0)
-            last = int(grouped.group(3) or total - 1)
-            collated.setdefault(total, []).append((first, last, path))
-    if indexed and collated:
-        raise ValueError("case contains both processorN and collated processorsN layouts")
-    if collated:
-        if len(collated) != 1:
-            raise ValueError("case contains more than one collated processor count")
-        total, ranges = next(iter(collated.items()))
-        ranges.sort()
-        expected = 0
-        for first, last, _ in ranges:
-            if first != expected or last < first:
-                raise ValueError("collated processor ranges are incomplete or overlap")
-            expected = last + 1
-        if expected != total:
-            raise ValueError("collated processor ranges do not cover their declared count")
-        return tuple(path for _, _, path in ranges), total, True
-    indexed.sort()
-    indices = [index for index, _ in indexed]
-    if not indices:
-        raise FileNotFoundError(f"No processor directories were found in {case_dir}")
-    if indices != list(range(len(indices))):
-        raise ValueError("processor directories must be consecutively numbered from processor0")
-    return tuple(path for _, path in indexed), len(indexed), False
-
-
-def _source_identity(case_dir: Path, processors: tuple[Path, ...]) -> tuple[str, tuple[str, ...]]:
-    initial_directory = processors[0] / "0"
-    candidates = [case_dir / "system/controlDict"]
-    candidates.extend(initial_directory / field for field in ("U", "p", "T"))
-    headers = []
-    for path in candidates:
-        if path.is_file():
-            with path.open("rb") as stream:
-                headers.append(stream.read(8192))
-
-    joined = b"\n".join(headers).lower()
-    if b"openfoam.org" in joined or b"openfoam foundation" in joined:
-        family = "foundation"
-    elif b"openfoam.com" in joined:
-        family = "esi"
-    else:
-        family = "unknown"
-    versions = {
-        match.group(1).decode("ascii", errors="replace").strip()
-        for header in headers
-        for match in _VERSION.finditer(header)
-    }
-
-    return family, tuple(sorted(versions))
-
-
 def _inspect(case_dir: str | Path) -> _Layout:
     selected = Path(case_dir).expanduser().resolve()
     if not selected.is_dir():
@@ -153,8 +72,8 @@ def _inspect(case_dir: str | Path) -> _Layout:
     for required in (selected / "system/controlDict", selected / "constant"):
         if not required.exists():
             raise FileNotFoundError(f"OpenFOAM case entry is missing: {required}")
-    processors, processor_count, collated = _processor_directories(selected)
-    rank_times = [_numeric_directories(processor) for processor in processors]
+    processors, processor_count, collated = processor_directories(selected)
+    rank_times = [numeric_directories(processor) for processor in processors]
     common = set(rank_times[0])
     union = set(rank_times[0])
     for values in rank_times[1:]:
@@ -170,7 +89,7 @@ def _inspect(case_dir: str | Path) -> _Layout:
                 f"processor directories use inconsistent names for time {physical_time:g}"
             )
         names[physical_time] = rank_names.pop()
-    family, versions = _source_identity(selected, processors)
+    family, versions = source_identity(selected, processors)
     return _Layout(
         case_dir=selected,
         processors=processors,
@@ -375,7 +294,7 @@ def _staging_case(case_dir: Path, staging_parent: Path, runtime_family: str):
             encoding="utf-8",
         )
         (stage / "constant").symlink_to(case_dir / "constant", target_is_directory=True)
-        processors, _, collated = _processor_directories(case_dir)
+        processors, _, collated = processor_directories(case_dir)
         for processor in processors:
             if collated:
                 (stage / processor.name).symlink_to(processor, target_is_directory=True)
@@ -418,9 +337,9 @@ def _runtime_identity(toolchain: _Toolchain) -> _Runtime:
         family = "foundation"
     else:
         family = "unknown"
-    versions = _VERSION.findall(result.stdout.encode())
+    versions = banner_versions(result.stdout.encode())
     if versions:
-        version = versions[-1].decode("ascii", errors="replace")
+        version = versions[-1]
     else:
         match = re.search(
             r"\bOpenFOAM(?: Foundation version|-)[ ]?v?(\d+(?:\.\d+)*)",
@@ -482,7 +401,7 @@ def reconstruct(
     destination.mkdir(parents=True, exist_ok=True)
     selected_fields = _normalise_fields(fields)
     selected_times = _select_times(tuple(layout.time_names), times)
-    root_times = _numeric_directories(destination)
+    root_times = numeric_directories(destination)
     pending = tuple(value for value in selected_times if value not in root_times)
     skipped = tuple(value for value in selected_times if value in root_times)
     workers = _workers(n_jobs, len(pending)) if pending else 0

@@ -50,7 +50,7 @@ def _function(operation: PostprocessOperation) -> str:
     }[operation.kind]
 
 
-def _generated(operation: PostprocessOperation) -> tuple[str, ...]:
+def _generated(operation: PostprocessOperation, *, foundation: bool = False) -> tuple[str, ...]:
     field = operation.field
     return {
         "grad": (f"grad({field})",),
@@ -63,7 +63,7 @@ def _generated(operation: PostprocessOperation) -> tuple[str, ...]:
         "Q": ("Q",),
         "Lambda2": ("Lambda2",),
         "write_cell_centres": ("C",),
-        "write_cell_volumes": ("V",),
+        "write_cell_volumes": ("Vc" if foundation else "V",),
     }[operation.kind]
 
 
@@ -82,10 +82,10 @@ def _run_one(
     time_name: str,
     operation: PostprocessOperation,
     toolchain: _Toolchain,
+    utility: str,
     overwrite: bool,
 ) -> None:
-    _validate_operation(operation)
-    generated = _generated(operation)
+    generated = _generated(operation, foundation=Path(utility).name == "foamPostProcess")
     targets = tuple(case_dir / time_name / name for name in operation.outputs)
     generated_paths = tuple(case_dir / time_name / name for name in generated)
     existing = tuple(path for path in {*targets, *generated_paths} if path.exists())
@@ -94,16 +94,9 @@ def _run_one(
             f"post-processing output already exists at t={time_name}: {existing[0].name}",
             FileExistsError,
         )
+    function = _function(operation)
     command = toolchain.wrap(
-        (
-            "postProcess",
-            "-case",
-            str(case_dir),
-            "-func",
-            _function(operation),
-            "-time",
-            time_name,
-        )
+        (utility, "-case", str(case_dir), "-func", function, "-time", time_name)
     )
     result = subprocess.run(
         command,
@@ -112,17 +105,17 @@ def _run_one(
         stderr=subprocess.STDOUT,
         text=True,
     )
+    lines = result.stdout.strip().splitlines()
+    detail = "\n".join(lines[-20:]) if lines else "OpenFOAM exited without output"
     if result.returncode != 0:
-        lines = result.stdout.strip().splitlines()
-        detail = "\n".join(lines[-20:]) if lines else "postProcess failed without output"
         raise RuntimeError(
-            f"[StackNordic] OpenFOAM {_function(operation)} failed at t={time_name}:\n{detail}"
+            f"[StackNordic] OpenFOAM {function} failed at t={time_name}:\n{detail}"
         )
     for source_name, target in zip(generated, targets, strict=True):
         source = case_dir / time_name / source_name
         if not source.is_file():
             _error(
-                f"OpenFOAM {_function(operation)} completed without {source_name!r}",
+                f"OpenFOAM {function} completed without {source_name!r}:\n{detail}",
                 RuntimeError,
             )
         if source != target:
@@ -159,6 +152,7 @@ def postprocess(
         for operation in selected_operations
     )
     selected_workers = workers(n_jobs, len(work))
+    utility = toolchain.postprocess_utility()
     reporter = (
         start_progress(len(work), "StackNordic OpenFOAM post-processing")
         if progress
@@ -172,6 +166,7 @@ def postprocess(
                     time_names[value],
                     operation,
                     toolchain,
+                    utility,
                     overwrite,
                 )
                 if reporter is not None:
@@ -185,6 +180,7 @@ def postprocess(
                         time_names[value],
                         operation,
                         toolchain,
+                        utility,
                         overwrite,
                     )
                     for value, operation in work

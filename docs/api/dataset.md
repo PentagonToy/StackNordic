@@ -39,9 +39,9 @@ case.export(
 
 `times=None` selects every complete time. A tuple such as `(0.00114, 0.00120)` selects the inclusive range. A list such as `[0.00114, 0.00120]` selects exactly those two values; a two-element list is not interpreted as a range.
 
-Uniform reconstructed fields obtain their cell count from the selected-time mesh.
-
 `mode="direct"` prefers a complete reconstructed time and otherwise reads `processorN`, `processorsN` or `processorsN_a-b` data without creating reconstructed time directories. Decomposition and `cellProcAddressing` are resolved for every time, so a changing rank layout or time-local mesh is not treated as static.
+
+A grouped-collated snapshot is complete when its files cover all declared ranks. Use a destination outside the input case or a dedicated subdirectory. Export and packaging reject a destination that would replace their input or one of its parent directories.
 
 When the first field of a reconstructed snapshot is uniform, StackNordic reads the mesh owner and neighbour lists to determine the cell count.
 
@@ -49,7 +49,7 @@ For decomposed data, mesh addressing is indexed once per mesh generation and sha
 
 If `rho` is requested but not stored, direct mode derives it from `p`, `T`, complete species mass fractions and molecular weights when the case declares a multicomponent `perfectGas` equation of state. Stored density remains authoritative, and unsupported thermodynamic contracts fail explicitly.
 
-Each scalar requires one output name, a vector three names, a symmetric tensor six names and a tensor nine names. `gradU` and `gradp` may be generated automatically with OpenFOAM `postProcess` in `mode="reconstruct"`. Direct mode never starts an implicit full reconstruction; it reports the required derived-field action instead.
+Each scalar requires one output name, a vector three names, a symmetric tensor six names and a tensor nine names. In `mode="reconstruct"`, StackNordic can generate `gradU` and `gradp` with the [active runtime's post-processing utility](fields.md#openfoam-case). Direct mode reports the required action when a requested field is missing.
 
 ```python
 from pathlib import Path
@@ -140,7 +140,7 @@ packaged = sno.Dataset.package(
 
 Scalars use `(z, y, x)` order; multi-component fields add a final component axis, giving `(z, y, x, 3)` for velocity. Grid axes use `grid/x_axis`, `grid/y_axis` and `grid/z_axis`.
 
-HDF5 attributes retain physical time, source precision and dataset metadata. The embedded contract records logical field paths, component order, grid paths, shape and dtype.
+HDF5 attributes retain physical time, stored precision and dataset metadata. Each packaging call uses one dtype for the grid and selected fields across all snapshots. If any selected component or grid coordinate uses `float64`, the package uses `float64`. The embedded contract records logical field paths, component order, grid paths, shape and dtype.
 
 Packaging is staged beside `output_dir` and published atomically. Incomplete files are removed after failure or interruption.
 

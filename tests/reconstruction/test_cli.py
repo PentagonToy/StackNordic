@@ -27,7 +27,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit, match="0"):
         cli.main(["--version"])
 
-    assert capsys.readouterr().out == "stacknordic 0.1.1\n"
+    assert capsys.readouterr().out == "stacknordic 0.1.2\n"
 
 
 @pytest.mark.parametrize("command", ["reconstruct", "-reconstructPar"])

@@ -15,16 +15,16 @@ import numpy as np
 
 from .._progress import finish_progress, start_progress
 from ..computing import ProgressComputation
-from ..dataset.export import (
-    _available_layouts,
-    _mesh_file,
-    _processor_payloads,
-    _Source,
-)
-from ..reconstruction import _numeric_directories
 from ..resources import workers
 from ..selection import TimeSelection, select_times
 from .io import _block, collated_blocks, read_field_payload, read_label_payload
+from .layout import (
+    ProcessorSource,
+    available_layouts,
+    mesh_file,
+    numeric_directories,
+    processor_payloads,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +42,11 @@ def _error(message: str, error_type: type[Exception] = ValueError):
     raise error_type(f"[StackNordic] {message}")
 
 
-def _cell_counts(source: _Source, time_value: float) -> dict[int, int]:
-    path = _mesh_file(source, time_value, "cellProcAddressing")
+def _cell_counts(source: ProcessorSource, time_value: float) -> dict[int, int]:
+    path = mesh_file(source.path, time_value, "cellProcAddressing")
     return {
         rank: read_label_payload(payload).size
-        for rank, payload in _processor_payloads(source, path)
+        for rank, payload in processor_payloads(source, path)
     }
 
 
@@ -159,7 +159,7 @@ def _write_reconstructed(
 
 
 def _write_uncollated(
-    source: _Source,
+    source: ProcessorSource,
     time_value: float,
     time_name: str,
     definition: ProgressComputation,
@@ -182,7 +182,7 @@ def _write_uncollated(
 
 
 def _write_collated(
-    source: _Source,
+    source: ProcessorSource,
     time_value: float,
     time_name: str,
     definition: ProgressComputation,
@@ -244,11 +244,11 @@ def materialise(
         _error("computation outputs must be unique")
     root_times = {
         value: name
-        for value, name in _numeric_directories(case_dir).items()
+        for value, name in numeric_directories(case_dir).items()
         if all((case_dir / name / item.inputs[0]).is_file() for item in definitions)
     }
     try:
-        layouts = _available_layouts(case_dir)
+        layouts = available_layouts(case_dir)
     except FileNotFoundError:
         layouts = {}
     available = dict(layouts)

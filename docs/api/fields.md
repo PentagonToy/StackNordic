@@ -7,7 +7,7 @@ Declare combustion fields and apply supported spatial or temporal operations to 
 
 ## Field computing
 
-`sno.Computing` declares physical fields evaluated before filtering. `Dataset.compute()` supports every contract below. `case.compute()` currently supports a single-species progress variable because writing a multi-field boundary transformation requires additional OpenFOAM boundary semantics.
+`sno.Computing` declares progress variables and reaction rates for evaluation before filtering. Use `Dataset.compute()` to store these fields in a Cartesian dataset. Use [`case.compute()`](openfoam.md#case-inspection-and-runtime) to write a single-species progress variable into an OpenFOAM case.
 
 ### `sno.Computing.progress`
 
@@ -49,6 +49,10 @@ $$
 The unburnt state is the declared mixture. The burnt state is its constant-enthalpy, constant-pressure Cantera equilibrium state. Negative weights may represent consumed reactants; positive weights may represent products.
 
 ```python
+import stacknordic as sno
+
+MECHANISM = "h2o2.yaml"
+
 progress = sno.Computing.progress(
     mechanism=MECHANISM,
     equivalence_ratio=0.45,
@@ -102,9 +106,28 @@ $$
 
 Selecting `units="1/s"` returns the corresponding specific source $\dot{\omega}/\rho$. StackNordic records the selected basis in dataset metadata and does not infer it from the output name.
 
-Compatible reaction-rate declarations are fused automatically. Definitions sharing the mechanism, species fields, temperature field and pressure or density field use one Cantera state evaluation per bounded cell chunk; requesting species and progress-variable rates therefore does not repeat kinetics evaluation.
+Definitions that share the mechanism, species fields, temperature field and pressure or density field use one Cantera state evaluation per cell chunk.
 
-With `progress=True`, the display starts before computation and advances by completed cell chunks across all snapshots. Long Cantera evaluations therefore remain visible before the first snapshot completes.
+### `sno.Dataset.compute`
+
+Compute the declared fields for every snapshot in an exported Cartesian dataset. Each definition must name the logical scalar fields it reads and a unique output field.
+
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `dataset_dir` | `str \| Path` | Required | Dataset directory containing `info.json`. |
+| `computations` | `Sequence[Computation]` | Required | Progress-variable and reaction-rate declarations. |
+| `dtype` | `str \| None` | `None` | Output precision. Use `"float32"` or `"float64"`. The default uses the stored dtype. |
+| `n_jobs` | `int \| None` | `None` | The default selects workers automatically for Cantera reaction rates where `fork` is available and uses one worker otherwise. Use `-1` for automatic selection or a positive worker limit. |
+| `progress` | `bool` | `False` | Show progress by completed cell range, chunk or whole snapshot, according to the selected execution path. |
+| `overwrite` | `bool` | `False` | Allow replacement of existing output fields. |
+
+Workers for ideal-gas Cantera mechanisms take contiguous cell ranges from a queue shared across snapshots. Small snapshots and computations with a nonideal mechanism use whole snapshots as tasks. Worker limits account for available tasks and CPUs. Automatic selection also uses estimated memory, including applicable Slurm CPU and cgroup memory limits. Set `n_jobs=1` to run serially. The `ComputedDataset` result reports the dataset directory, output fields, snapshot count, worker count and elapsed time.
+
+Resolve field filenames through `info.json`. When replacing fields, StackNordic publishes the new filenames and dtypes together after writing the arrays.
+
+The manifest records the precision of each computed component. Subsequent computation, post-processing, reduction and packaging read each component at its stored precision. Coordinates and fields from the original export retain their original precision.
+
+The example uses `progress` defined above and an argon-free H₂–air dataset with logical fields named `T`, `rho` and the species names below. Both rates use the same Cantera state. If you already hold the result from `case.export()`, call `dataset.compute()` with the same arguments except `dataset_dir`.
 
 ```python
 state = {name: name for name in ("H2", "H", "O2", "OH", "O", "H2O", "HO2", "H2O2", "N2")}
@@ -113,7 +136,7 @@ omega_h2 = sno.Computing.reaction_rate(
     mechanism=MECHANISM,
     species=state,
     temperature="T",
-    pressure="p",
+    density="rho",
     target="H2",
     output="omega_H2_mass",
     units="kg/m^3/s",
@@ -129,12 +152,10 @@ omega_c = sno.Computing.reaction_rate(
     units="1/s",
 )
 
-computed = dataset.compute(
+computed = sno.Dataset.compute(
+    dataset_dir="datasets/h2",
     computations=(progress, omega_h2, omega_c),
-    dtype="float32",
-    n_jobs=-1,
     progress=True,
-    overwrite=False,
 )
 ```
 
@@ -148,7 +169,7 @@ computed = dataset.compute(
 | --- | --- | --- | --- | --- |
 | `grad(field=..., output=None)` | `grad<field>` | yes | yes | Spatial gradient of a scalar or vector field. |
 | `div(field=..., output=None)` | `div<field>` | yes | yes | Divergence of a vector field. |
-| `ddt(field=..., output=None)` | `ddt<field>` | yes | yes | OpenFOAM temporal derivative or finite difference between stored dataset snapshots. |
+| `ddt(field=..., output=None)` | `ddt<field>` | runtime-dependent | yes | OpenFOAM temporal derivative or finite difference between stored dataset snapshots. |
 | `components(field=..., outputs=None)` | `<field>x`, `<field>y`, `<field>z` | yes | yes | Scalar components of a three-component vector. |
 | `mag(field=..., output=None)` | `mag<field>` | yes | yes | Scalar absolute value or vector magnitude. |
 | `mag_sqr(field=..., output=None)` | `magSqr<field>` | yes | yes | Squared scalar or vector magnitude. |
@@ -195,7 +216,11 @@ result = case.postprocess(
 )
 ```
 
-This path requires reconstructed time directories and invokes only the listed OpenFOAM function objects through the case-local runtime. Direct decomposed export remains available independently.
+This path requires reconstructed time directories. StackNordic looks in `FOAM_APPBIN` and then in `PATH` after applying the case's environment setup. Use the same operation declarations with Foundation 14's `foamPostProcess` and OpenFOAM.com's `postProcess`.
+
+The Foundation utility writes cell volumes as `Vc`. StackNordic publishes that field under the requested name, with `V` as the default.
+
+The offline utilities in Foundation 14 and OpenFOAM.com v2606 reject `ddt` and StackNordic reports their diagnostic. Use `dataset.postprocess()` for a finite difference between exported snapshots.
 
 ### Cartesian dataset
 

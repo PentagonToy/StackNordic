@@ -21,8 +21,8 @@ sno.Filtering(
 | `density` | `str \| None` | `None` | Density field used by Favre reductions. |
 | `mean` | `Sequence[str]` | `()` | Fields reduced by an unweighted spatial mean. |
 | `favre` | `Sequence[str]` | `()` | Fields reduced as $\widetilde{\phi}=\overline{\rho\phi}/\overline{\rho}$. |
-| `variance` | `Mapping[str, str]` | `{}` | Scalar source fields mapped to filtered variance outputs. |
-| `stress` | `Mapping[str, str]` | `{}` | Three-component velocity fields mapped to six-component SGS stress outputs. |
+| `variance` | `Mapping[str, str]` | `{}` | Scalar source fields mapped to variance outputs. Both moments use density weighting when `density` is supplied. |
+| `stress` | `Mapping[str, str]` | `{}` | Three-component velocity fields mapped to six-component SGS stress outputs. Both moments use density weighting when `density` is supplied. |
 | `energy` | `Mapping[str, str]` | `{}` | SGS stress outputs mapped to SGS kinetic-energy outputs. |
 | `specific` | `Mapping[str, str]` | `{}` | Filtered volumetric sources mapped to specific-source outputs obtained by division by filtered density. |
 
@@ -58,6 +58,8 @@ filtering = sno.Filtering.combustion(
 ```
 
 `flow="compressible"` requires `density` and applies Favre filtering to transported fields. `flow="incompressible"` applies ordinary spatial means; `density` may be omitted.
+
+A field can appear in `mean` and also supply a variance or stress. With density, the output in `mean` is the Reynolds mean and the central moment uses its own Favre mean. Without density, both terms of each central moment use unweighted spatial means.
 
 `reaction_rate` is filtered as a volumetric source. When `specific_reaction_rate` is provided, StackNordic derives the specific source after filtering:
 
@@ -123,6 +125,8 @@ les = dataset.downsample(
 Box filtering uses each non-overlapping block and trims only incomplete cells at the upper end of an axis. Gaussian filtering smooths the source field and samples at output-cell centres. The output manifest records the kernel, factor, Gaussian parameters and source dataset.
 
 Passing `output_file` filters snapshots in parallel and commits each completed snapshot to one HDF5 series through a single writer. Temporary snapshots are bounded by the worker count, deleted after commit and removed after failure or interruption.
+
+Choose a destination that preserves the input dataset and its parent directories.
 
 ```python
 les = sno.Dataset.downsample(

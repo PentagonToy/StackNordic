@@ -54,6 +54,7 @@ def materialise_gradients(
         system.symlink_to(source_case / "system", target_is_directory=True)
     if not constant.exists():
         constant.symlink_to(source_case / "constant", target_is_directory=True)
+    utility = None
     for field in fields:
         source = gradient_source(field)
         if source is None:
@@ -62,20 +63,22 @@ def materialise_gradients(
         missing = tuple((value, name) for value, name in times if not (case_dir / name / field).is_file())
         if not missing:
             continue
+        if utility is None:
+            utility = toolchain.postprocess_utility()
         print(
             f"[StackNordic] Field {field!r} was not detected. "
-            f"Using OpenFOAM postProcess for {expression}."
+            f"Running OpenFOAM {expression}."
         )
         for _, time_name in missing:
             command = toolchain.wrap(
-                ("postProcess", "-case", str(case_dir), "-func", expression, "-time", time_name)
+                (utility, "-case", str(case_dir), "-func", expression, "-time", time_name)
             )
             result = _run(command)
             if result.returncode != 0:
                 detail = result.stdout.strip().splitlines()
-                tail = "\n".join(detail[-20:]) if detail else "postProcess failed without output"
+                tail = "\n".join(detail[-20:]) if detail else "OpenFOAM exited without output"
                 raise RuntimeError(
-                    f"[StackNordic] OpenFOAM postProcess could not generate {field!r} "
+                    f"[StackNordic] OpenFOAM could not generate {field!r} "
                     f"at t={time_name}:\n{tail}"
                 )
             generated = case_dir / time_name / expression
@@ -84,6 +87,6 @@ def materialise_gradients(
                 shutil.move(generated, target)
             if not target.is_file():
                 raise RuntimeError(
-                    f"[StackNordic] OpenFOAM postProcess completed without generating "
+                    f"[StackNordic] OpenFOAM completed without generating "
                     f"{field!r} at t={time_name}"
                 )

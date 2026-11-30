@@ -7,9 +7,10 @@ Choose checks according to the changed behaviour. Keep generated cases, datasets
 | Documentation | Read the diff; check links, signatures, units and rendering |
 | Stored-case inspection or decoding | Test layouts, time-local addressing, component order and source preservation |
 | Reconstruction | Compare selected outputs with the native OpenFOAM tool; check failure cleanup |
+| OpenFOAM post-processing | Run the same operations on case copies under Foundation and OpenFOAM.com. Check generated field names, gradient export and diagnostics for unavailable operations. |
 | Packaging or compilation | Check field contracts, grid metadata, snapshot identity and atomic publication |
 | Computing or reduction | Check declared physical definitions, finite values, units and requested conservation properties |
-| Worker selection | Check work, CPU and memory bounds and failure propagation |
+| Worker selection | Check work, CPU and memory bounds and failure propagation. Compare automatically parallelised Cantera output with a serial run. |
 
 ## Portable checks
 

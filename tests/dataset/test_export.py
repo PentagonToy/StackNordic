@@ -10,6 +10,7 @@ import pytest
 
 import stacknordic as sno
 from stacknordic.openfoam.io import collated_blocks, read_field_payload, read_label_payload
+from stacknordic.openfoam.layout import ProcessorSource, processor_payloads
 
 dataset_module = importlib.import_module("stacknordic.dataset.export")
 
@@ -151,9 +152,33 @@ def test_grouped_collated_local_ranks_map_to_declared_global_range(tmp_path: Pat
             1: _field("volScalarField", "scalar", "U", [2]),
         },
     )
-    source = dataset_module._Source(path.parent, 2, 3, True)
+    source = ProcessorSource(path.parent, 2, 3, True)
 
-    assert [rank for rank, _ in dataset_module._processor_payloads(source, path)] == [2, 3]
+    assert [rank for rank, _ in processor_payloads(source, path)] == [2, 3]
+
+
+def test_incomplete_grouped_time_is_excluded_even_with_consecutive_cells(tmp_path: Path) -> None:
+    root = _case(tmp_path)
+    first_group = root / "processors4_0-1"
+    (root / "processors4_2-3").mkdir()
+    _collated(
+        first_group / "constant/polyMesh/cellProcAddressing",
+        "cellProcAddressing",
+        {0: _labels([0]), 1: _labels([1])},
+    )
+    _collated(
+        first_group / "0.2/p",
+        "p",
+        {
+            0: _field("volScalarField", "scalar", "p", [1]),
+            1: _field("volScalarField", "scalar", "p", [2]),
+        },
+    )
+    case = sno.OpenFOAM.case(case_dir=root)
+
+    assert case.decomposed_times == (0.1,)
+    with pytest.raises(KeyError, match="incomplete or unavailable"):
+        case.export(output_dir=tmp_path / "output", fields={"p": "p"}, times=[0.2])
 
 
 def test_decodes_label_payload() -> None:
@@ -241,6 +266,20 @@ def test_export_rejects_nonempty_output_directory_without_overwrite(tmp_path: Pa
         )
 
     assert (output / "existing").read_text() == "preserve"
+
+
+@pytest.mark.parametrize("ancestor", [False, True])
+def test_overwrite_does_not_replace_case_or_its_parent(tmp_path: Path, ancestor: bool) -> None:
+    case = _case(tmp_path)
+    with pytest.raises(ValueError, match="output must not replace its input"):
+        sno.Dataset.export(
+            case_dir=case,
+            output_dir=tmp_path if ancestor else case,
+            fields={"p": "p"},
+            overwrite=True,
+        )
+
+    assert (case / "system/controlDict").is_file()
 
 
 def test_export_removes_staging_after_keyboard_interrupt(tmp_path: Path, monkeypatch) -> None:
@@ -383,9 +422,13 @@ def test_direct_export_prefers_complete_reconstructed_time(tmp_path: Path) -> No
     )
 
 
-def test_reconstructed_time_local_mesh_disables_static_cartesian_grid(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mesh_time", ["0.05", "0.1"])
+def test_reconstructed_time_local_mesh_disables_static_cartesian_grid(
+    tmp_path: Path, mesh_time: str
+) -> None:
     case = _case(tmp_path)
-    (case / "0.1/polyMesh").mkdir(parents=True)
+    (case / mesh_time / "polyMesh").mkdir(parents=True)
+    (case / "0.1").mkdir(exist_ok=True)
     (case / "0.1/p").write_bytes(
         _field("volScalarField", "scalar", "p", [7, 8])
     )
@@ -416,6 +459,16 @@ def test_vector_requires_three_output_names(tmp_path: Path) -> None:
         )
 
     assert not tuple(tmp_path.glob(".stacknordic-export-*"))
+
+
+def test_vector_rejects_duplicate_output_components(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    with pytest.raises(ValueError, match="output name 'Ux' is used more than once"):
+        sno.Dataset.export(
+            case_dir=case,
+            output_dir=tmp_path / "dataset",
+            fields={"U": ("Ux", "Ux", "Uz")},
+        )
 
 
 def test_direct_export_explains_how_to_generate_missing_gradient(tmp_path: Path) -> None:
@@ -468,8 +521,7 @@ def test_time_local_addressing_replaces_constant_mapping(tmp_path: Path) -> None
 
 
 def test_all_cpu_workers_are_limited_by_available_memory(monkeypatch) -> None:
-    resources = importlib.import_module("stacknordic.resources")
-    monkeypatch.setattr(resources.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr("stacknordic.resources.available_cpus", lambda: 32)
     monkeypatch.setattr(dataset_module, "_available_memory", lambda: 10_000)
 
     assert dataset_module._export_workers(-1, 20, 3_000) == 2
@@ -488,6 +540,7 @@ def test_all_cpu_workers_respect_process_and_slurm_limits(monkeypatch) -> None:
     monkeypatch.setenv("SLURM_CPUS_PER_TASK", "8")
 
     assert resources.workers(-1, 32) == 8
+    assert resources.workers(16, 32) == 8
 
 
 def test_each_time_selects_its_own_complete_decomposition(tmp_path: Path) -> None:
@@ -504,8 +557,12 @@ def test_each_time_selects_its_own_complete_decomposition(tmp_path: Path) -> Non
         {0: _field("volScalarField", "scalar", "p", [300, 400])},
     )
 
-    sno.Dataset.export(
-        case_dir=case,
+    inspected = sno.OpenFOAM.case(case_dir=case)
+    assert inspected.decomposed_times == (0.1, 0.2)
+    assert inspected.processor_count == 1
+    assert inspected.collated
+
+    inspected.export(
         output_dir=tmp_path / "dataset",
         fields={"p": "P"},
         times=[0.1, 0.2],

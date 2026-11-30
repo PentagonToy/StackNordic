@@ -177,3 +177,22 @@ def test_compile_rejects_contract_mismatch(tmp_path: Path) -> None:
             pattern="*.h5",
         )
     assert not (tmp_path / "phi045.h5").exists()
+
+
+def test_compile_rejects_equal_shapes_with_different_coordinates(tmp_path: Path) -> None:
+    source = _dataset(tmp_path, snapshots=2)
+    packaged = sno.Dataset.package(
+        dataset_dir=source,
+        output_dir=tmp_path / "dns",
+        name="phi045",
+        fields={"c": "c"},
+    )
+    with h5py.File(packaged.files[1], "r+") as file:
+        file["grid/x_axis"][:] += 1.0
+
+    with pytest.raises(ValueError, match="snapshot package grid differs"):
+        sno.Dataset.compile(
+            dataset_dir=packaged.output_dir,
+            output_file=tmp_path / "phi045.h5",
+            pattern="*.h5",
+        )

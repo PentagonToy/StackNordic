@@ -11,8 +11,10 @@ def available_cpus() -> int:
 
     limits = [os.cpu_count() or 1]
     try:
-        limits.append(len(os.sched_getaffinity(0)))
-    except AttributeError:
+        allowed = len(os.sched_getaffinity(0))
+        if allowed:
+            limits.append(allowed)
+    except (AttributeError, OSError):
         pass
     for name in ("SLURM_CPUS_PER_TASK", "SLURM_CPUS_ON_NODE"):
         try:
@@ -31,9 +33,11 @@ def workers(n_jobs: int | None, work_count: int) -> int:
         return 1
     if isinstance(n_jobs, bool) or not isinstance(n_jobs, int) or n_jobs == 0 or n_jobs < -1:
         raise ValueError("n_jobs must be -1, a positive integer, or None")
-    if n_jobs == -1:
-        return min(work_count, available_cpus())
-    return min(work_count, n_jobs)
+    if n_jobs == 1:
+        return min(work_count, 1)
+    capacity = available_cpus()
+    requested = capacity if n_jobs == -1 else n_jobs
+    return min(work_count, capacity, requested)
 
 
 def available_memory() -> int | None:
@@ -64,10 +68,14 @@ def available_memory() -> int | None:
                 limits.append(int(value))
         except (FileNotFoundError, PermissionError, ValueError):
             continue
-    try:
-        limits.append(int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")))
-    except (AttributeError, OSError, ValueError):
-        pass
+    for page_count in ("SC_AVPHYS_PAGES", "SC_PHYS_PAGES"):
+        try:
+            memory_bytes = os.sysconf(page_count) * os.sysconf("SC_PAGE_SIZE")
+        except (AttributeError, OSError, ValueError):
+            continue
+        if memory_bytes > 0:
+            limits.append(memory_bytes)
+            break
     return min(limits) if limits else None
 
 

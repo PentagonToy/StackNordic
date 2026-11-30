@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
 import h5py
+import numpy as np
 
 SNAPSHOT_SCHEMA = "stacknordic-hdf5-snapshot-v1"
 SERIES_SCHEMA = "stacknordic-hdf5-series-v1"
@@ -24,6 +26,43 @@ def normalise_hdf5_path(value: str) -> str:
     if not parts or any(not part or part in {".", ".."} for part in parts):
         raise ValueError(f"invalid HDF5 field path: {value!r}")
     return "/".join(parts)
+
+
+def normalise_hdf5_fields(fields: Mapping[str, str] | None) -> dict[str, str]:
+    if not isinstance(fields, Mapping) or not fields:
+        raise TypeError("fields must be a non-empty mapping")
+    try:
+        selected = {str(name): normalise_hdf5_path(path) for name, path in fields.items()}
+    except ValueError as error:
+        raise ValueError(f"[StackNordic] {error}") from error
+    if "" in selected:
+        raise ValueError("[StackNordic] field names must be non-empty")
+    if len(selected) != len(fields):
+        raise ValueError("[StackNordic] field names must be unique")
+    targets = set(selected.values())
+    if len(targets) != len(selected):
+        raise ValueError("[StackNordic] HDF5 field paths must be unique")
+    for target in selected.values():
+        parent = target.rpartition("/")[0]
+        while parent:
+            if parent in targets:
+                raise ValueError(f"[StackNordic] HDF5 field path {parent!r} conflicts with {target!r}")
+            parent = parent.rpartition("/")[0]
+
+    return selected
+
+
+def compression_options(compression: str | None) -> dict[str, object]:
+    if compression not in {None, "lzf", "gzip"}:
+        raise ValueError("[StackNordic] compression must be None, 'lzf', or 'gzip'")
+    if compression is None:
+        return {}
+
+    return {"compression": compression, "shuffle": True, "chunks": True}
+
+
+def read_grid(file: h5py.File) -> dict[str, np.ndarray]:
+    return {axis: np.asarray(file[f"grid/{axis}_axis"]) for axis in "xyz"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,15 +96,7 @@ class HDF5Contract:
         }
 
     def with_schema(self, schema: str) -> HDF5Contract:
-        return HDF5Contract(
-            schema=schema,
-            name=self.name,
-            dtype=self.dtype,
-            shape_zyx=self.shape_zyx,
-            fields=self.fields,
-            components=self.components,
-            metadata=self.metadata,
-        )
+        return replace(self, schema=schema)
 
 
 def contract(

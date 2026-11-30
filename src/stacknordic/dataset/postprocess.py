@@ -16,7 +16,8 @@ import numpy as np
 from .._progress import finish_progress, start_progress
 from ..postprocess import PostprocessOperation
 from ..resources import memory_bounded_workers
-from ._manifest import component_file
+from ._manifest import component_dtype, component_file
+from ._output import publish_fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +37,7 @@ def _error(message: str, error_type: type[Exception] = ValueError):
 class _Dataset:
     def __init__(self, root: Path, info: dict[str, object]):
         global_info = info["global"]
+        self.global_info = global_info
         if global_info.get("layout") != "cartesian" or "Nxyz" not in global_info:
             _error("dataset post-processing requires a Cartesian dataset")
         self.root = root
@@ -44,6 +46,7 @@ class _Dataset:
         self.dtype = np.dtype(global_info["dtype"])
         self.nxyz = tuple(int(value) for value in global_info["Nxyz"])
         self.shape = tuple(reversed(self.nxyz))
+        self.cell_count = int(np.prod(self.shape))
         self.fields = {
             name: tuple(components)
             for name, components in global_info["fields"].items()
@@ -64,15 +67,11 @@ class _Dataset:
         if name not in self.fields:
             _error(f"post-processing requested unavailable field {name!r}", KeyError)
         record = self.records[index]
-        arrays = [
-            np.memmap(
-                self.root / component_file(record, component),
-                dtype=self.dtype,
-                mode="r",
-                shape=self.shape,
-            )
-            for component in self.fields[name]
-        ]
+        arrays = []
+        for component in self.fields[name]:
+            path = self.root / component_file(record, component)
+            dtype = component_dtype(self.global_info, component, path, self.cell_count)
+            arrays.append(np.memmap(path, dtype=dtype, mode="r", shape=self.shape))
         if len(arrays) == 1:
             return np.asarray(arrays[0], dtype=np.float64)
         return np.stack(arrays, axis=-1).astype(np.float64, copy=False)
@@ -206,7 +205,8 @@ def postprocess(
 
     started = perf_counter()
     root = Path(dataset_dir).expanduser().resolve()
-    info = json.loads((root / "info.json").read_text(encoding="utf-8"))
+    previous_manifest = (root / "info.json").read_text(encoding="utf-8")
+    info = json.loads(previous_manifest)
     dataset = _Dataset(root, info)
     selected = tuple(operations)
     if not selected or any(not isinstance(item, PostprocessOperation) for item in selected):
@@ -254,10 +254,6 @@ def postprocess(
         else None
     )
     results: dict[tuple[int, str], tuple[Path, ...]] = {}
-    mappings: dict[str, tuple[str, ...]] = dict(planned)
-    published: list[Path] = []
-    superseded: list[Path] = []
-    committed = False
     try:
         def task(index: int, operation: PostprocessOperation):
             evaluated = _evaluate(dataset, operation, index)
@@ -300,43 +296,21 @@ def postprocess(
                         results[index, name] = paths
                     if reporter is not None:
                         reporter.update()
-        data_dir = root / "data"
-        for index, record in enumerate(dataset.records):
-            for name, components in mappings.items():
-                for component, path in zip(components, results[index, name], strict=True):
-                    destination = data_dir / f"{path.stem}_{stage.name[1:]}{path.suffix}"
-                    path.replace(destination)
-                    published.append(destination)
-                    previous = record.get(f"{component} filename")
-                    if previous is not None:
-                        superseded.append(root / previous)
-                    record[f"{component} filename"] = f"./data/{destination.name}"
-        global_info = info["global"]
-        for name, components in mappings.items():
-            old = global_info["fields"].get(name, ())
-            for component in old:
-                if component not in components:
-                    for record in dataset.records:
-                        filename = record.pop(f"{component} filename", None)
-                        if filename is not None:
-                            superseded.append(root / filename)
-            global_info["fields"][name] = list(components)
-        global_info["variables"] = [
-            component
-            for components in global_info["fields"].values()
-            for component in components
-        ]
-        manifest = stage / "info.json"
-        manifest.write_text(json.dumps(info, indent=4) + "\n", encoding="utf-8")
-        manifest.replace(root / "info.json")
-        committed = True
-        for path in superseded:
-            if path not in published:
-                path.unlink(missing_ok=True)
+        publish_fields(
+            root,
+            stage,
+            previous_manifest,
+            info,
+            fields=(
+                (record, component, path)
+                for index, record in enumerate(dataset.records)
+                for name, components in planned.items()
+                for component, path in zip(components, results[index, name], strict=True)
+            ),
+            mappings=planned,
+            dtype=dataset.dtype.str,
+        )
     except BaseException:
-        if not committed:
-            for path in published:
-                path.unlink(missing_ok=True)
         shutil.rmtree(stage, ignore_errors=True)
         raise
     finally:
@@ -345,7 +319,7 @@ def postprocess(
     shutil.rmtree(stage, ignore_errors=True)
     return PostprocessedDataset(
         dataset_dir=root,
-        fields=tuple(mappings),
+        fields=tuple(planned),
         snapshots=len(dataset.records),
         elapsed_seconds=perf_counter() - started,
     )

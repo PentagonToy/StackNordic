@@ -6,7 +6,7 @@ Install StackNordic from PyPI, check the Python environment, then choose a store
 
 Use Python 3.11 or 3.12 on Linux or macOS. The package installs NumPy, SciPy, h5py, Cantera and Hedgehogs as dependencies. The commands below use a bash or zsh terminal.
 
-StackNordic is under active development. The site records its [source revision](https://pentagontoy.github.io/FoamNordic/versions/); a PyPI release can differ from the current repository API. Use a matching release or pinned source revision for reproducible work.
+For reproducible work, record the installed StackNordic release or pin the source revision. The documentation site lists the [Git revision it describes](https://pentagontoy.github.io/FoamNordic/versions/).
 
 ## 1. Install the Python package
 
@@ -53,7 +53,7 @@ See the [uv installation guide](https://docs.astral.sh/uv/getting-started/instal
 
 </details>
 
-StackNordic 0.1.1 uses Hedgehogs for progress displays. To update an existing installation in the active environment, run `uv pip install --upgrade stacknordic` or `python -m pip install --upgrade stacknordic`.
+To update an existing installation in the active environment, run `uv pip install --upgrade stacknordic` or `python -m pip install --upgrade stacknordic`.
 
 ## 2. Check the installation
 
@@ -88,11 +88,21 @@ Reconstruction and OpenFOAM-backed post-processing require an installed OpenFOAM
 <!-- tabs -->
 ### Linux / HPC
 
-Load the site's OpenFOAM module; the module name below is an example:
+Load the module for the OpenFOAM distribution used by the case. On Roihu, use `module spider` to check compiler and MPI prerequisites before loading Foundation 14.
+
+```console
+module spider openfoam-org/14
+module load openfoam-org/14
+reconstructPar -help
+foamPostProcess -help
+```
+
+In an OpenFOAM.com environment, check `postProcess`. Use the module name provided by the site.
 
 ```console
 module load openfoam/2512
 reconstructPar -help
+postProcess -help
 ```
 
 For a standalone installation, source its `etc/bashrc` instead, following its compiler and MPI setup instructions.
@@ -113,7 +123,7 @@ openfoam "$(command -v stacknordic)" reconstruct --case-dir cases/cavity --n-job
 
 <!-- /tabs -->
 
-Continue with the [reconstruction example](../README.md#reconstruct-a-case). In Python, declare the environment through `sno.OpenFOAM.case(of_cmd=..., shell=...)`: use the local module command with `shell="bash"`, or `of_cmd="openfoam"` with `shell="zsh"` on macOS.
+Continue with the [reconstruction example](../README.md#reconstruct-a-case) or the [post-processing API](api/fields.md#openfoam-case). In Python, omit `of_cmd` when the process or notebook kernel already inherits the OpenFOAM environment. To configure the case explicitly, pass its setup command with `shell="bash"` on Linux or `of_cmd="openfoam"` with `shell="zsh"` for OpenFOAM.app.
 
 ## If installation stops
 

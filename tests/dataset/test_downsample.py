@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
 
 import stacknordic as sno
+from stacknordic.dataset.downsample import _box, _filtered_fields
 
 
 def _dataset(tmp_path: Path, *, constant: bool = False) -> Path:
@@ -88,6 +90,54 @@ def test_box_downsampling_applies_favre_moments(tmp_path: Path) -> None:
     np.testing.assert_allclose(
         np.fromfile(tmp_path / "les/data/k_sgs_id000.dat", "float32"), [0.5, 0.5]
     )
+
+
+def test_favre_moments_keep_separate_reynolds_means_and_reuse_density() -> None:
+    density = np.array([[[1.0, 3.0]]])
+    progress = np.array([[[0.0, 1.0]]])
+    velocity = np.stack((progress, 2.0 * progress, np.zeros_like(progress)), axis=-1)
+    snapshot = SimpleNamespace(field={"rho": density, "c": progress, "U": velocity}.__getitem__)
+    density_passes = 0
+
+    def reduce(values):
+        nonlocal density_passes
+        density_passes += int(values is density)
+        return _box(values, (1, 1, 2))
+
+    outputs = _filtered_fields(
+        snapshot,
+        sno.Filtering(
+            density="rho",
+            mean=("rho", "c", "U"),
+            variance={"c": "c_var"},
+            stress={"U": "tau"},
+        ),
+        reduce,
+    )
+
+    np.testing.assert_array_equal(outputs["c"].ravel(), [0.5])
+    np.testing.assert_array_equal(outputs["U"].ravel(), [0.5, 1.0, 0.0])
+    np.testing.assert_array_equal(outputs["c_var"].ravel(), [0.1875])
+    np.testing.assert_array_equal(outputs["tau"].ravel(), [0.1875, 0.75, 0, 0.375, 0, 0])
+    assert density_passes == 1
+
+
+def test_reynolds_variance_reuses_its_requested_mean() -> None:
+    progress = np.array([[[0.0, 1.0]]])
+    snapshot = SimpleNamespace(field={"c": progress}.__getitem__)
+    passes = 0
+
+    def reduce(values):
+        nonlocal passes
+        passes += 1
+        return _box(values, (1, 1, 2))
+
+    outputs = _filtered_fields(
+        snapshot, sno.Filtering(mean=("c",), variance={"c": "c_var"}), reduce
+    )
+
+    np.testing.assert_array_equal(outputs["c_var"].ravel(), [0.25])
+    assert passes == 2
 
 
 def test_gaussian_downsampling_preserves_constant_fields(tmp_path: Path) -> None:

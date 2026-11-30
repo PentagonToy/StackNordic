@@ -22,20 +22,27 @@ from ..openfoam.environment import _Toolchain, toolchain
 from ..openfoam.io import (
     FieldData,
     OpenFOAMDecodeError,
-    collated_blocks,
     read_field_payload,
     read_label_payload,
 )
-from ..reconstruction import _numeric_directories, reconstruct
+from ..openfoam.layout import (
+    ProcessorSource,
+    TimeLayout,
+    available_layouts,
+    has_time_local_mesh,
+    mesh_file,
+    numeric_directories,
+    processor_payloads,
+)
+from ..reconstruction import reconstruct
 from ..resources import available_memory as _available_memory
 from ..resources import workers as _workers
 from ..selection import TimeSelection
 from ..selection import select_times as _select_times
+from ._output import preserve_source, publish_directory
 from .derived import gradient_source, materialise_gradients, reconstruction_fields
 from .thermodynamics import PerfectGasMixture, perfect_gas_mixture
 
-_PROCESSOR = re.compile(r"processor(\d+)$")
-_COLLATED = re.compile(r"processors(\d+)(?:_(\d+)-(\d+))?$")
 _FIELD_COMPONENTS = {
     "volScalarField": 1,
     "volSphericalTensorField": 1,
@@ -81,20 +88,6 @@ class ExportedDataset:
 
 
 @dataclass(frozen=True, slots=True)
-class _Source:
-    path: Path
-    first_rank: int
-    last_rank: int
-    collated: bool
-
-
-@dataclass(frozen=True, slots=True)
-class _TimeLayout:
-    name: str
-    sources: tuple[_Source, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class _AddressingIndex:
     """Disk-backed processor addressing shared by export workers."""
 
@@ -107,7 +100,7 @@ class _AddressingIndex:
 class _DirectFieldTask:
     """One independently executable decomposed-field export."""
 
-    sources: tuple[_Source, ...]
+    sources: tuple[ProcessorSource, ...]
     time_name: str
     field_name: str
     output_names: tuple[str, ...]
@@ -136,123 +129,14 @@ def _release_file_cache(path: Path) -> None:
         os.close(descriptor)
 
 
-def _source_groups(case_dir: Path) -> tuple[tuple[_Source, ...], ...]:
-    uncollated: list[_Source] = []
-    collated: dict[int, list[_Source]] = {}
-    for path in case_dir.iterdir():
-        if not path.is_dir():
-            continue
-        if match := _PROCESSOR.fullmatch(path.name):
-            rank = int(match.group(1))
-            uncollated.append(_Source(path, rank, rank, False))
-        elif match := _COLLATED.fullmatch(path.name):
-            total = int(match.group(1))
-            first = int(match.group(2) or 0)
-            last = int(match.group(3) or total - 1)
-            collated.setdefault(total, []).append(_Source(path, first, last, True))
-    groups: list[tuple[_Source, ...]] = []
-    if uncollated:
-        groups.append(tuple(sorted(uncollated, key=lambda source: source.first_rank)))
-    groups.extend(
-        tuple(sorted(sources, key=lambda source: source.first_rank))
-        for _, sources in sorted(collated.items())
-    )
-    if not groups:
-        _error(f"no decomposed processor data was found in {case_dir}", FileNotFoundError)
-    return tuple(groups)
-
-
-def _validate_sources(sources: tuple[_Source, ...]) -> None:
-    expected = 0
-    total = max(source.last_rank for source in sources) + 1
-    for source in sources:
-        if source.first_rank != expected or source.last_rank < source.first_rank:
-            _error("processor ranges are incomplete or overlap")
-        expected = source.last_rank + 1
-    if expected != total:
-        _error("processor ranges do not cover a consecutive decomposition")
-
-
-def _available_layouts(case_dir: Path) -> dict[float, _TimeLayout]:
-    candidates: dict[float, list[_TimeLayout]] = {}
-    for original in _source_groups(case_dir):
-        per_source = {source: _numeric_directories(source.path) for source in original}
-        union = set().union(*(set(values) for values in per_source.values()))
-        for value in union:
-            present = tuple(source for source in original if value in per_source[source])
-            if not present:
-                continue
-            try:
-                _validate_sources(present)
-            except ValueError:
-                continue
-            spellings = {per_source[source][value] for source in present}
-            if len(spellings) != 1:
-                _error(f"processor data uses inconsistent names for time {value:g}")
-            candidates.setdefault(value, []).append(_TimeLayout(spellings.pop(), present))
-    layouts: dict[float, _TimeLayout] = {}
-    for value, options in candidates.items():
-        if len(options) > 1:
-            descriptions = ", ".join(
-                f"{len(option.sources)} source director{'y' if len(option.sources) == 1 else 'ies'}"
-                for option in options
-            )
-            _error(f"multiple complete decompositions exist at t={value:g}: {descriptions}")
-        layouts[value] = options[0]
-    if not layouts:
-        _error("processor data has no common physical times")
-    return dict(sorted(layouts.items()))
-
-
-def _mesh_file(source: _Source, time_value: float, name: str) -> Path:
-    candidates: list[tuple[float, Path]] = []
-    constant = source.path / "constant/polyMesh" / name
-    if constant.is_file():
-        candidates.append((-math.inf, constant))
-    for value, spelling in _numeric_directories(source.path).items():
-        path = source.path / spelling / "polyMesh" / name
-        if value <= time_value and path.is_file():
-            candidates.append((value, path))
-    if not candidates:
-        _error(
-            f"{name} is unavailable for {source.path.name} at t={time_value:g}",
-            FileNotFoundError,
-        )
-    return max(candidates, key=lambda item: item[0])[1]
-
-
-def _processor_payloads(source: _Source, path: Path):
-    if source.collated:
-        expected = set(range(source.first_rank, source.last_rank + 1))
-        seen: set[int] = set()
-        rank_offset: int | None = None
-        for rank, payload in collated_blocks(path):
-            if rank_offset is None:
-                if rank == source.first_rank:
-                    rank_offset = 0
-                elif rank == 0:
-                    rank_offset = source.first_rank
-                else:
-                    _error(f"{path} does not start at its declared processor range")
-            rank += rank_offset
-            if rank not in expected or rank in seen:
-                _error(f"{path} does not contain its declared processor range")
-            seen.add(rank)
-            yield rank, payload
-        if seen != expected:
-            _error(f"{path} does not contain its declared processor range")
-        return
-    yield source.first_rank, path.read_bytes()
-
-
 def _addressing(
-    sources: tuple[_Source, ...],
+    sources: tuple[ProcessorSource, ...],
     time_value: float,
     paths: tuple[Path, ...],
 ) -> dict[int, np.ndarray]:
     result: dict[int, np.ndarray] = {}
     for source, path in zip(sources, paths, strict=True):
-        for rank, payload in _processor_payloads(source, path):
+        for rank, payload in processor_payloads(source, path):
             result[rank] = read_label_payload(payload)
     expected = set(range(max(result) + 1))
     if set(result) != expected:
@@ -276,12 +160,12 @@ def _global_cell_count(addressing: Mapping[int, np.ndarray]) -> int:
     return count
 
 
-def _addressing_paths(sources: tuple[_Source, ...], time_value: float) -> tuple[Path, ...]:
-    return tuple(_mesh_file(source, time_value, "cellProcAddressing") for source in sources)
+def _addressing_paths(sources: tuple[ProcessorSource, ...], time_value: float) -> tuple[Path, ...]:
+    return tuple(mesh_file(source.path, time_value, "cellProcAddressing") for source in sources)
 
 
 def _store_addressing_index(
-    sources: tuple[_Source, ...],
+    sources: tuple[ProcessorSource, ...],
     time_value: float,
     paths: tuple[Path, ...],
     work_dir: Path,
@@ -318,7 +202,7 @@ def _open_addressing(index: _AddressingIndex) -> tuple[dict[int, np.ndarray], np
 
 
 def _write_direct_field(
-    sources: tuple[_Source, ...],
+    sources: tuple[ProcessorSource, ...],
     time_name: str,
     field_name: str,
     output_names: tuple[str, ...],
@@ -341,14 +225,14 @@ def _write_direct_field(
                     _error(
                         f"field {field_name!r} is missing at t={time_name}. "
                         f"Use mode='reconstruct' to generate grad({source_field}) with "
-                        "OpenFOAM postProcess in an isolated workspace",
+                        "OpenFOAM in an isolated workspace",
                         FileNotFoundError,
                     )
                 _error(
                     f"field {field_name!r} is missing at t={time_name} in {source.path.name}",
                     FileNotFoundError,
                 )
-            payloads = _processor_payloads(source, path)
+            payloads = processor_payloads(source, path)
             for rank, payload in payloads:
                 data = read_field_payload(payload, cell_count=addressing[rank].size)
                 _validate_components(field_name, output_names, data)
@@ -387,7 +271,7 @@ def _write_direct_field(
 
 
 def _write_direct_density(
-    sources: tuple[_Source, ...],
+    sources: tuple[ProcessorSource, ...],
     time_name: str,
     output_name: str,
     addressing: Mapping[int, np.ndarray],
@@ -410,7 +294,7 @@ def _write_direct_density(
                     f"field {missing.name!r} required to derive rho is missing at t={time_name}",
                     FileNotFoundError,
                 )
-            streams = tuple(_processor_payloads(source, path) for path in paths)
+            streams = tuple(processor_payloads(source, path) for path in paths)
             for blocks in zip(*streams, strict=True):
                 ranks = {rank for rank, _ in blocks}
                 if len(ranks) != 1:
@@ -493,10 +377,10 @@ def _normalise_fields(
         selected = (names,) if isinstance(names, str) else tuple(names)
         if not selected or any(not name or Path(name).name != name for name in selected):
             _error(f"output names for field {field!r} must be non-empty filenames")
-        duplicate = outputs.intersection(selected)
-        if duplicate:
-            _error(f"output name {min(duplicate)!r} is used more than once")
-        outputs.update(selected)
+        for name in selected:
+            if name in outputs:
+                _error(f"output name {name!r} is used more than once")
+            outputs.add(name)
         result.append((field, selected))
     return tuple(result)
 
@@ -600,8 +484,7 @@ def _cartesian_grid(case_dir: Path, cell_count: int, dtype: np.dtype) -> dict[st
 
 
 def _write_snapshot(
-    case_dir: Path,
-    sources: tuple[_Source, ...],
+    sources: tuple[ProcessorSource, ...],
     time_value: float,
     time_name: str,
     fields: tuple[tuple[str, tuple[str, ...]], ...],
@@ -658,16 +541,14 @@ def _write_reconstructed_snapshot(
 ) -> tuple[dict[str, object], int]:
     local: dict[str, object] = {"id": snapshot_id, "time [s]": time_value}
     global_count: int | None = None
-    decoded: list[tuple[tuple[str, ...], FieldData]] = []
     for field_name, output_names in fields:
         path = case_dir / time_name / field_name
         if not path.is_file():
             _error(f"field {field_name!r} is missing at t={time_name}", FileNotFoundError)
         payload = path.read_bytes()
         if global_count is None and re.search(rb"\binternalField\s+uniform\b", payload):
-            source = _Source(case_dir, 0, 0, False)
             labels = (
-                read_label_payload(_mesh_file(source, time_value, name).read_bytes())
+                read_label_payload(mesh_file(case_dir, time_value, name).read_bytes())
                 for name in ("owner", "neighbour")
             )
             global_count = max(int(values.max(initial=-1)) for values in labels) + 1
@@ -679,33 +560,19 @@ def _write_reconstructed_snapshot(
         global_count = count if global_count is None else global_count
         if count != global_count:
             _error(f"field {field_name!r} has an inconsistent global cell count")
-        decoded.append((output_names, data))
-    assert global_count is not None
-    for output_names, data in decoded:
-        values = np.asarray(data.values, dtype=dtype)
-        columns = (values,) if values.ndim == 1 else tuple(
-            values[:, index] for index in range(values.shape[1])
-        )
-        for output_name, column in zip(output_names, columns, strict=True):
+        for index, output_name in enumerate(output_names):
+            column = data.values if data.values.ndim == 1 else data.values[:, index]
             filename = f"{output_name}_id{snapshot_id:03d}.dat"
             np.asarray(column, dtype=dtype).tofile(data_dir / filename)
             local[f"{output_name} filename"] = f"./data/{filename}"
+        del column, data, payload
+    assert global_count is not None
     local["cells"] = global_count
     return local, global_count
 
 
-def _mesh_varies(sources: tuple[_Source, ...], selected_times: tuple[float, ...]) -> bool:
-    for source in sources:
-        names = _numeric_directories(source.path)
-        for value in selected_times:
-            spelling = names.get(value)
-            if spelling is not None and (source.path / spelling / "polyMesh").is_dir():
-                return True
-    return False
-
-
 def _estimated_worker_bytes(
-    available: Mapping[float, _TimeLayout],
+    available: Mapping[float, TimeLayout],
     addressing_paths: Mapping[float, tuple[Path, ...]],
     fields: tuple[tuple[str, tuple[str, ...]], ...],
     density_mixture: PerfectGasMixture | None,
@@ -741,7 +608,7 @@ def _estimated_worker_bytes(
                     _error(
                         f"field {field!r} is missing at t={time_name.name}. "
                         f"Use mode='reconstruct' to generate grad({source_field}) with "
-                        "OpenFOAM postProcess in an isolated workspace",
+                        "OpenFOAM in an isolated workspace",
                         FileNotFoundError,
                     )
                 _error(f"field {field!r} is missing at t={time_name.name}", FileNotFoundError)
@@ -791,6 +658,7 @@ def export(
     started = perf_counter()
     source_case = Path(case_dir).expanduser().resolve()
     destination = Path(output_dir).expanduser().resolve()
+    preserve_source(source_case, destination)
     if mode not in {"direct", "reconstruct"}:
         _error("mode must be 'direct' or 'reconstruct'")
     if dtype not in {"float32", "float64"}:
@@ -808,7 +676,7 @@ def export(
     reconstructed_stage: Path | None = None
     try:
         export_case = source_case
-        layouts: dict[float, _TimeLayout] | None = None
+        layouts: dict[float, TimeLayout] | None = None
         if mode == "reconstruct":
             reconstructed_stage = Path(
                 tempfile.mkdtemp(prefix=".stacknordic-reconstructed-", dir=destination.parent)
@@ -823,7 +691,7 @@ def export(
                 _toolchain_override=_toolchain_override,
             )
             export_case = reconstructed_stage
-            available = _numeric_directories(export_case)
+            available = numeric_directories(export_case)
             selected_for_derivation = _select_times(tuple(available), times)
             materialise_gradients(
                 export_case,
@@ -833,9 +701,9 @@ def export(
                 _toolchain_override or toolchain(),
             )
         else:
-            root_times = _numeric_directories(export_case)
+            root_times = numeric_directories(export_case)
             try:
-                layouts = _available_layouts(export_case)
+                layouts = available_layouts(export_case)
             except FileNotFoundError:
                 layouts = {}
             available = dict(layouts)
@@ -969,7 +837,6 @@ def export(
                         )
                     layout = layouts[value]
                     result = _write_snapshot(
-                        export_case,
                         layout.sources,
                         value,
                         layout.name,
@@ -1004,22 +871,13 @@ def export(
                     finish_progress(reporter)
         counts = {count for count in cell_counts if count is not None}
         grid: dict[str, np.ndarray] | None = None
-        root_mesh_varies = any(
-            value in reconstructed_times
-            and (
-                export_case
-                / (root_times[value] if mode == "direct" else available[value])
-                / "polyMesh"
-            ).is_dir()
-            for value in selected_times
-        )
-        decomposed_mesh_varies = layouts is not None and any(
-            value in layouts
-            and value not in reconstructed_times
-            and _mesh_varies(layouts[value].sources, (value,))
-            for value in selected_times
-        )
-        mesh_varies = root_mesh_varies or decomposed_mesh_varies
+        mesh_times = {source_case: max(selected_times), export_case: max(selected_times)}
+        if layouts is not None:
+            for value in selected_times:
+                if value in layouts and value not in reconstructed_times:
+                    for source in layouts[value].sources:
+                        mesh_times[source.path] = value
+        mesh_varies = any(has_time_local_mesh(path, time) for path, time in mesh_times.items())
         if len(counts) == 1 and not mesh_varies:
             grid = _cartesian_grid(source_case, next(iter(counts)), np.dtype(dtype))
         grid_entries: dict[str, str] = {}
@@ -1047,9 +905,7 @@ def export(
         (stage / "info.json").write_text(
             json.dumps(info, indent=4, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        if destination.exists():
-            shutil.rmtree(destination)
-        stage.replace(destination)
+        publish_directory(stage, destination, overwrite=overwrite)
     except OpenFOAMDecodeError as error:
         shutil.rmtree(stage, ignore_errors=True)
         raise ValueError(f"[StackNordic] {error}") from error

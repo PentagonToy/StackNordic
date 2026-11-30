@@ -7,8 +7,9 @@ OpenFOAM case
     │
     ├── inspect distribution, decomposition, times and topology
     ├── decode directly or reconstruct in an isolated workspace
-    ├── derive requested fields with OpenFOAM or a declared numerical provider
+    ├── derive fields in the case when needed
     ├── validate and export canonical snapshots
+    ├── compute declared progress variables and reaction rates on the exported grid
     ├── filter or downsample with explicit physical rules
     └── publish atomically with provenance and validation results
 ```
@@ -32,6 +33,6 @@ Box reduction trims incomplete blocks at the upper end of each axis. A filtered 
 
 ## Execution
 
-Parallel work is bounded by selected work, available CPUs, and estimated memory. Temporary data remains beside its destination and is removed after success or failure.
+Automatic worker selection accounts for available work and CPUs. Dataset operations with a worker memory estimate also use the memory limit when available. See [field computation](../api/fields.md#snodatasetcompute) for the Cantera defaults.
 
 Operations with `progress=True` report completed tasks or chunks through Hedgehogs. Failed operations retain the completed count; they do not report full completion.

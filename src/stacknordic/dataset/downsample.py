@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
 import tempfile
 from collections.abc import Mapping
@@ -19,18 +18,21 @@ from scipy.ndimage import affine_transform, gaussian_filter
 
 from .._progress import finish_progress, start_progress
 from ..filtering import Filtering
-from ..resources import memory_bounded_workers
+from ..resources import memory_bounded_workers, workers
 from ._contract import (
     SERIES_SCHEMA,
     SNAPSHOT_SCHEMA,
     SNAPSHOTS_ATTRIBUTE,
     compatible,
+    compression_options,
     contract,
-    normalise_hdf5_path,
+    normalise_hdf5_fields,
     read_contract,
+    read_grid,
     write_contract,
 )
-from ._manifest import component_file
+from ._manifest import component_dtype, component_file
+from ._output import preserve_source, publish_directory
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,9 +68,10 @@ class _Snapshot:
         global_info = info["global"]
         self.root = root
         self.record = record
-        self.dtype = np.dtype(global_info["dtype"])
+        self.global_info = global_info
         self.nxyz = tuple(int(value) for value in global_info["Nxyz"])
         self.shape = tuple(reversed(self.nxyz))
+        self.cell_count = math.prod(self.shape)
         self.fields = {
             name: tuple(components)
             for name, components in global_info["fields"].items()
@@ -93,7 +96,8 @@ class _Snapshot:
             except KeyError:
                 _error(f"snapshot {self.record['id']} has no file for {component!r}")
             path = self.root / filename
-            arrays.append(np.memmap(path, dtype=self.dtype, mode="r", shape=self.shape))
+            dtype = component_dtype(self.global_info, component, path, self.cell_count)
+            arrays.append(np.memmap(path, dtype=dtype, mode="r", shape=self.shape))
         if len(arrays) == 1:
             return np.asarray(arrays[0], dtype=np.float64)
         result = np.empty((*self.shape, len(arrays)), dtype=np.float64)
@@ -113,10 +117,7 @@ def _hdf5_info(source: Path) -> tuple[dict[str, object], Path]:
         with h5py.File(path, "r") as file:
             definition = read_contract(file)
             definitions.append(definition)
-            current_grid = {
-                axis: np.asarray(file[f"grid/{axis}_axis"])
-                for axis in "xyz"
-            }
+            current_grid = read_grid(file)
             if grid_reference is None:
                 grid_reference = current_grid
             elif any(
@@ -269,10 +270,22 @@ def _filtered_fields(snapshot: _Snapshot, filtering: Filtering, reduce) -> dict[
 
     density = field(filtering.density) if filtering.density is not None else None
     density_filtered = reduce(density) if density is not None else None
+    weighted_reductions = (
+        filtering.favre or filtering.variance or filtering.stress or filtering.specific
+    )
+    if (
+        density_filtered is not None
+        and weighted_reductions
+        and np.any(~np.isfinite(density_filtered) | (density_filtered <= 0.0))
+    ):
+        _error("density-weighted filtering requires finite, positive filtered density")
+
     for name in filtering.mean:
         values = density if name == filtering.density else field(name)
         assert values is not None
-        result[name] = reduce(values)
+        reduced = density_filtered if name == filtering.density else reduce(values)
+        assert reduced is not None
+        result[name] = reduced
         if name in reused:
             retained[name] = values
     for name in filtering.favre:
@@ -280,8 +293,6 @@ def _filtered_fields(snapshot: _Snapshot, filtering: Filtering, reduce) -> dict[
         values = field(name)
         weighted = density[..., None] * values if values.ndim == 4 else density * values
         denominator = density_filtered[..., None] if values.ndim == 4 else density_filtered
-        if np.any(denominator <= 0.0):
-            _error(f"Favre filtering of {name!r} encountered non-positive density")
         result[name] = reduce(weighted) / denominator
         if name in reused:
             retained[name] = values
@@ -290,37 +301,42 @@ def _filtered_fields(snapshot: _Snapshot, filtering: Filtering, reduce) -> dict[
         if values.ndim != 3:
             _error(f"variance source {source!r} must be scalar")
         if filtering.density is None:
-            mean = result.get(source, reduce(values))
-            second = reduce(values * values)
+            reynolds_mean = result.get(source) if source in filtering.mean else None
+            if reynolds_mean is None:
+                reynolds_mean = reduce(values)
+            variance = reduce(values * values) - reynolds_mean * reynolds_mean
         else:
             assert density is not None and density_filtered is not None
-            mean = result.get(source)
-            if mean is None:
-                mean = reduce(density * values) / density_filtered
-            second = reduce(density * values * values) / density_filtered
-        result[target] = np.maximum(second - mean * mean, 0.0)
+            favre_mean = result.get(source) if source in filtering.favre else None
+            if favre_mean is None:
+                favre_mean = reduce(density * values) / density_filtered
+            favre_second_moment = reduce(density * values * values) / density_filtered
+            variance = favre_second_moment - favre_mean * favre_mean
+        result[target] = np.maximum(variance, 0.0)
         retained.pop(source, None)
     for source, target in filtering.stress.items():
         velocity = field(source)
         if velocity.ndim != 4 or velocity.shape[-1] != 3:
             _error(f"stress source {source!r} must have three components")
-        mean = result.get(source)
-        if mean is None:
-            if filtering.density is None:
-                mean = reduce(velocity)
-            else:
-                assert density is not None and density_filtered is not None
-                mean = reduce(density[..., None] * velocity) / density_filtered[..., None]
+        if density is None:
+            velocity_mean = result.get(source) if source in filtering.mean else None
+            if velocity_mean is None:
+                velocity_mean = reduce(velocity)
+        else:
+            assert density_filtered is not None
+            velocity_mean = result.get(source) if source in filtering.favre else None
+            if velocity_mean is None:
+                velocity_mean = reduce(density[..., None] * velocity) / density_filtered[..., None]
         pairs = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
-        stress = np.empty((*mean.shape[:3], 6), dtype=np.float64)
+        stress = np.empty((*velocity_mean.shape[:3], 6), dtype=np.float64)
         for index, (first, second) in enumerate(pairs):
             product = velocity[..., first] * velocity[..., second]
             moment = (
                 reduce(product)
-                if filtering.density is None
+                if density is None
                 else reduce(density * product) / density_filtered
             )
-            stress[..., index] = moment - mean[..., first] * mean[..., second]
+            stress[..., index] = moment - velocity_mean[..., first] * velocity_mean[..., second]
         result[target] = stress
         retained.pop(source, None)
     for stress_name, energy_name in filtering.energy.items():
@@ -330,9 +346,8 @@ def _filtered_fields(snapshot: _Snapshot, filtering: Filtering, reduce) -> dict[
         )
     for source, target in filtering.specific.items():
         assert density_filtered is not None
-        if np.any(density_filtered <= 0.0):
-            _error(f"specific source {target!r} encountered non-positive density")
         result[target] = result[source] / density_filtered
+
     return result
 
 
@@ -373,38 +388,6 @@ def _write_snapshot(
     return output, mappings
 
 
-def _hdf5_options(compression: str | None) -> dict[str, object]:
-    if compression not in {None, "lzf", "gzip"}:
-        _error("compression must be None, 'lzf', or 'gzip'")
-    return {} if compression is None else {
-        "compression": compression,
-        "shuffle": True,
-        "chunks": True,
-    }
-
-
-def _hdf5_fields(fields: Mapping[str, str] | None) -> dict[str, str]:
-    if not isinstance(fields, Mapping) or not fields:
-        raise TypeError("fields must be a non-empty mapping when output_file is used")
-    try:
-        selected = {
-            str(name): normalise_hdf5_path(target)
-            for name, target in fields.items()
-        }
-    except ValueError as error:
-        _error(str(error))
-    targets = tuple(selected.values())
-    if any(not name for name in selected):
-        _error("field names must be non-empty")
-    if len(set(targets)) != len(targets):
-        _error("HDF5 field paths must be unique")
-    for first in targets:
-        for second in targets:
-            if first != second and second.startswith(first + "/"):
-                _error(f"HDF5 field path {first!r} conflicts with {second!r}")
-    return selected
-
-
 def _write_hdf5_snapshot(
     root: Path,
     stage: Path,
@@ -426,7 +409,7 @@ def _write_hdf5_snapshot(
         for name in fields
     }
     path = stage / f"snapshot-{int(record['id']):06d}.h5"
-    options = _hdf5_options(compression)
+    options = compression_options(compression)
     with h5py.File(path, "w") as file:
         for name, target in fields.items():
             parent_name, _, dataset_name = target.rpartition("/")
@@ -566,10 +549,8 @@ def _downsample_hdf5(
             output.attrs["schema"] = SERIES_SCHEMA
             output.attrs["snapshots"] = len(snapshots)
             output.attrs[SNAPSHOTS_ATTRIBUTE] = json.dumps(snapshots, separators=(",", ":"))
-        if destination.exists():
-            if not overwrite:
-                _error(f"output file already exists: {destination}", FileExistsError)
-            destination.unlink()
+        if destination.exists() and not overwrite:
+            _error(f"output file already exists: {destination}", FileExistsError)
         temporary.replace(destination)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
@@ -614,10 +595,11 @@ def downsample(
     if (output_dir is None) == (output_file is None):
         _error("provide exactly one of output_dir and output_file")
     destination = Path(output_dir or output_file).expanduser().resolve()
-    selected_fields = _hdf5_fields(fields) if output_file is not None else None
+    preserve_source(source, destination)
+    selected_fields = normalise_hdf5_fields(fields) if output_file is not None else None
     if output_dir is not None and fields is not None:
         _error("fields is only valid with output_file")
-    _hdf5_options(compression)
+    compression_options(compression)
     if kernel not in {"box", "gaussian"}:
         _error("kernel must be 'box' or 'gaussian'")
     factor_xyz = _triplet(factor, "factor", int)
@@ -667,7 +649,7 @@ def downsample(
         )
     estimated_worker_bytes = max(input_bytes * 6, 256 * 1024**2)
     selected_workers = memory_bounded_workers(n_jobs, len(records), estimated_worker_bytes)
-    if n_jobs == -1 and selected_workers < min(len(records), os.cpu_count() or 1):
+    if n_jobs == -1 and selected_workers < workers(n_jobs, len(records)):
         print(
             f"[StackNordic] Downsampling workers: n_jobs=-1 resolved to {selected_workers} "
             "from the available memory and selected fields."
@@ -769,9 +751,7 @@ def downsample(
             "local": output_records,
         }
         (stage / "info.json").write_text(json.dumps(output_info, indent=4) + "\n")
-        if destination.exists():
-            shutil.rmtree(destination)
-        stage.replace(destination)
+        publish_directory(stage, destination, overwrite=overwrite)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise

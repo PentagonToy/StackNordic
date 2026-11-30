@@ -9,15 +9,10 @@ from pathlib import Path
 from ..computing import ProgressComputation
 from ..dataset.export import ExportedDataset, export
 from ..postprocess import PostprocessOperation
-from ..reconstruction import (
-    Reconstruction,
-    _numeric_directories,
-    _processor_directories,
-    _source_identity,
-    reconstruct,
-)
+from ..reconstruction import Reconstruction, reconstruct
 from ..selection import TimeSelection
 from .environment import _Toolchain, toolchain
+from .layout import available_layouts, numeric_directories, processor_directories, source_identity
 from .postprocess import PostprocessedCase, postprocess
 from .write import ComputedFields, materialise
 
@@ -128,7 +123,7 @@ class Case:
                 "[StackNordic] case post-processing requires reconstructed times; "
                 "export decomposed data directly for Cartesian dataset post-processing"
             )
-        names = _numeric_directories(self.case_dir)
+        names = numeric_directories(self.case_dir)
         return postprocess(
             case_dir=self.case_dir,
             time_names={value: names[value] for value in self.reconstructed_times},
@@ -161,17 +156,20 @@ def case(
     root = Path(case_dir).expanduser().resolve()
     if not (root / "system/controlDict").is_file() or not (root / "constant").is_dir():
         raise FileNotFoundError(f"[StackNordic] OpenFOAM case is incomplete: {root}")
-    reconstructed = tuple(sorted(_numeric_directories(root)))
+    reconstructed = tuple(sorted(numeric_directories(root)))
     try:
-        processors, processor_count, collated = _processor_directories(root)
-        rank_times = [_numeric_directories(path) for path in processors]
-        common = set(rank_times[0])
-        for values in rank_times[1:]:
-            common.intersection_update(values)
-        decomposed = tuple(sorted(common))
+        layouts = available_layouts(root)
+        decomposed = tuple(layouts)
+        if decomposed:
+            latest = layouts[decomposed[-1]].sources
+            processors = tuple(source.path for source in latest)
+            processor_count = latest[-1].last_rank + 1
+            collated = latest[0].collated
+        else:
+            processors, processor_count, collated = processor_directories(root)
     except FileNotFoundError:
         processors, processor_count, collated, decomposed = (root,), 0, False, ()
-    family, versions = _source_identity(root, processors)
+    family, versions = source_identity(root, processors)
     selected_toolchain = toolchain(of_cmd=of_cmd, shell=shell)
     _warn_runtime_mismatch(family, selected_toolchain)
     return Case(

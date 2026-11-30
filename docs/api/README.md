@@ -8,7 +8,7 @@ StackNordic inspects stored OpenFOAM cases, reconstructs selected times and prep
 | --- | --- | --- |
 | Stored cases | `OpenFOAM.case`, `case.reconstruct`, `case.export` | Inspect, reconstruct and export existing results |
 | Dataset storage | `Dataset.package`, `Dataset.compile` | Package Cartesian snapshots and compile time series |
-| Derived fields | `Computing`, `case.compute`, `dataset.compute` | Declare and evaluate thermochemical fields |
+| Derived fields | `Computing`, `Dataset.compute`, `case.compute` | Declare and evaluate progress variables and reaction rates |
 | Field operations | `Postprocess`, `case.postprocess`, `dataset.postprocess` | Apply supported spatial and temporal operations |
 | Reduction | `Filtering`, `dataset.downsample`, `Dataset.downsample` | Declare physical reductions and produce coarser datasets |
 

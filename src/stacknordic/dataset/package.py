@@ -23,12 +23,15 @@ from ._contract import (
     SNAPSHOT_SCHEMA,
     SNAPSHOTS_ATTRIBUTE,
     compatible,
+    compression_options,
     contract,
-    normalise_hdf5_path,
+    normalise_hdf5_fields,
     read_contract,
+    read_grid,
     write_contract,
 )
-from ._manifest import component_file
+from ._manifest import component_dtype, component_file
+from ._output import preserve_source, publish_directory
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,35 +62,6 @@ def _error(message: str, error_type: type[Exception] = ValueError):
     raise error_type(f"[StackNordic] {message}")
 
 
-def _normalise_fields(fields: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
-    if not isinstance(fields, Mapping) or not fields:
-        raise TypeError("fields must be a non-empty mapping")
-    try:
-        selected = tuple(
-            (str(name), normalise_hdf5_path(target)) for name, target in fields.items()
-        )
-    except ValueError as error:
-        _error(str(error))
-    if any(not name for name, _ in selected):
-        _error("field names must be non-empty")
-    targets = tuple(target for _, target in selected)
-    if len(set(targets)) != len(targets):
-        _error("HDF5 field paths must be unique")
-    for first in targets:
-        for second in targets:
-            if first != second and second.startswith(first + "/"):
-                _error(f"HDF5 field path {first!r} conflicts with {second!r}")
-    return selected
-
-
-def _dataset_options(compression: str | None) -> dict[str, object]:
-    if compression not in {None, "lzf", "gzip"}:
-        _error("compression must be None, 'lzf', or 'gzip'")
-    if compression is None:
-        return {}
-    return {"compression": compression, "shuffle": True, "chunks": True}
-
-
 def _write_array(
     output: h5py.Dataset,
     source: np.memmap,
@@ -108,23 +82,22 @@ def _write_field(
     file: h5py.File,
     root: Path,
     record: Mapping[str, object],
+    global_info: Mapping[str, object],
     components: tuple[str, ...],
     target: str,
     shape: tuple[int, int, int],
-    dtype: np.dtype,
+    output_dtype: np.dtype,
     options: Mapping[str, object],
 ) -> None:
     parent_name, _, dataset_name = target.rpartition("/")
     parent = file.require_group(parent_name) if parent_name else file
     output_shape = shape if len(components) == 1 else (*shape, len(components))
-    output = parent.create_dataset(dataset_name, shape=output_shape, dtype=dtype, **options)
+    output = parent.create_dataset(dataset_name, shape=output_shape, dtype=output_dtype, **options)
+    cell_count = int(np.prod(shape))
     for index, component in enumerate(components):
-        source = np.memmap(
-            root / component_file(record, component),
-            dtype=dtype,
-            mode="r",
-            shape=shape,
-        )
+        path = root / component_file(record, component)
+        dtype = component_dtype(global_info, component, path, cell_count)
+        source = np.memmap(path, dtype=dtype, mode="r", shape=shape)
         _write_array(output, source, component=None if len(components) == 1 else index)
 
 
@@ -135,19 +108,20 @@ def _write_snapshot(
     record: Mapping[str, object],
     global_info: Mapping[str, object],
     fields: tuple[tuple[str, str], ...],
+    output_dtype: np.dtype,
     compression: str | None,
     progress_callback=None,
 ) -> Path:
     snapshot_id = int(record["id"])
     destination = stage / f"{name}_id{snapshot_id:03d}.h5"
-    dtype = np.dtype(global_info["dtype"])
+    grid_dtype = np.dtype(global_info["dtype"])
     shape = tuple(reversed(tuple(int(value) for value in global_info["Nxyz"])))
     mappings = global_info["fields"]
-    options = _dataset_options(compression)
+    options = compression_options(compression)
     definition = contract(
         schema=SNAPSHOT_SCHEMA,
         name=name,
-        dtype=dtype.name,
+        dtype=output_dtype.name,
         shape_zyx=shape,
         fields=dict(fields),
         components={source: tuple(mappings[source]) for source, _ in fields},
@@ -157,7 +131,7 @@ def _write_snapshot(
         file.attrs["name"] = name
         file.attrs["snapshot_id"] = snapshot_id
         file.attrs["time_s"] = float(record["time [s]"])
-        file.attrs["dtype"] = dtype.name
+        file.attrs["dtype"] = output_dtype.name
         file.attrs["schema"] = "stacknordic-hdf5-v1"
         metadata = dict(global_info.get("metadata") or {})
         file.attrs["metadata_json"] = json.dumps(metadata, ensure_ascii=False)
@@ -166,8 +140,8 @@ def _write_snapshot(
         write_contract(file, definition)
         grid = file.create_group("grid")
         for axis in "xyz":
-            values = np.fromfile(root / global_info["grid"][axis], dtype=dtype)
-            grid.create_dataset(f"{axis}_axis", data=values, dtype=dtype, **options)
+            values = np.fromfile(root / global_info["grid"][axis], dtype=grid_dtype)
+            grid.create_dataset(f"{axis}_axis", data=values, dtype=output_dtype, **options)
             if progress_callback is not None:
                 progress_callback(1)
         for source, target in fields:
@@ -175,10 +149,11 @@ def _write_snapshot(
                 file,
                 root,
                 record,
+                global_info,
                 tuple(mappings[source]),
                 target,
                 shape,
-                dtype,
+                output_dtype,
                 options,
             )
             if progress_callback is not None:
@@ -207,7 +182,8 @@ def package(
         _error("format must be 'hdf5'")
     if not isinstance(name, str) or not name.strip() or "/" in name:
         _error("name must be a non-empty filename stem")
-    selected = _normalise_fields(fields)
+    preserve_source(source, destination)
+    selected = tuple(normalise_hdf5_fields(fields).items())
     try:
         info = json.loads((source / "info.json").read_text())
     except (FileNotFoundError, json.JSONDecodeError):
@@ -224,6 +200,14 @@ def package(
     records = tuple(info.get("local", ()))
     if not records:
         _error("dataset contains no snapshots")
+    output_dtype = np.dtype(global_info["dtype"])
+    cell_count = int(np.prod(global_info["Nxyz"]))
+    components = {component for field, _ in selected for component in global_info["fields"][field]}
+    for component in components:
+        for record in records:
+            path = source / component_file(record, component)
+            dtype = component_dtype(global_info, component, path, cell_count)
+            output_dtype = np.promote_types(output_dtype, dtype)
     if destination.exists():
         if not destination.is_dir():
             _error(f"output path is not a directory: {destination}", FileExistsError)
@@ -250,6 +234,7 @@ def package(
                 records[index],
                 global_info,
                 selected,
+                output_dtype,
                 compression,
                 callback,
             )
@@ -289,9 +274,7 @@ def package(
                         index, path = future.result()
                         outputs[index] = path
                 report_updates()
-        if destination.exists():
-            shutil.rmtree(destination)
-        stage.replace(destination)
+        publish_directory(stage, destination, overwrite=overwrite)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
@@ -341,12 +324,18 @@ def compile(
         _error(f"pattern matched no snapshot packages in {source}", FileNotFoundError)
     snapshots: list[tuple[int, float, Path]] = []
     definitions = []
+    reference_grid: dict[str, np.ndarray] | None = None
     for path in candidates:
         with h5py.File(path, "r") as file:
             definition = read_contract(file)
             if definition.schema != SNAPSHOT_SCHEMA:
                 _error(f"input is not a snapshot package: {path.name}")
             definitions.append(definition)
+            grid = read_grid(file)
+            if reference_grid is None:
+                reference_grid = grid
+            elif any(not np.array_equal(reference_grid[axis], grid[axis]) for axis in grid):
+                _error(f"snapshot package grid differs: {path.name}")
             snapshots.append((int(file.attrs["snapshot_id"]), float(file.attrs["time_s"]), path))
     reference = definitions[0]
     for path, definition in zip(candidates[1:], definitions[1:], strict=True):
@@ -394,8 +383,8 @@ def compile(
                         _copy_dataset(input_file, group, target)
                 if reporter is not None:
                     reporter.update()
-        if destination.exists():
-            destination.unlink()
+        if destination.exists() and not overwrite:
+            _error(f"output file already exists: {destination}", FileExistsError)
         temporary.replace(destination)
     except BaseException:
         temporary.unlink(missing_ok=True)

@@ -20,10 +20,10 @@ case = sno.OpenFOAM.case(
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `case_dir` | `str \| Path` | Required | OpenFOAM case directory containing `system/controlDict` and `constant/`. |
-| `of_cmd` | `str \| None` | `None` | Environment command evaluated before this case invokes OpenFOAM. A shorthand such as `openfoam/2512` expands to `module load openfoam/2512`. |
+| `of_cmd` | `str \| None` | `None` | Environment setup command for this case. `None` inherits the active environment. Module shorthands such as `openfoam-org/14` and `openfoam/2512` expand to `module load` commands. |
 | `shell` | `str` | `"bash"` | Shell used to evaluate `of_cmd`. |
 
-The returned case exposes `family`, `source_versions`, `reconstructed_times`, `decomposed_times`, `processor_count`, and `collated`. Direct exports prefer a complete reconstructed time and otherwise assemble the corresponding processor or collated data without running `reconstructPar`.
+The returned case exposes `family`, `source_versions`, `reconstructed_times`, `decomposed_times`, `processor_count`, and `collated`. When complete times use different decompositions, the last two properties describe the latest complete decomposed time. Direct export selects the layout for each time.
 
 Use `case.compute()` to write derived fields into the existing reconstructed, `processorN`, or collated layout. The generated files are valid OpenFOAM volume fields and are immediately available to `case.export()`.
 
@@ -72,7 +72,7 @@ Each output is committed atomically beside its source fields. Existing source fi
 
 See [Dataset export](dataset.md) for the complete `case.export()` parameter contract.
 
-Use `case.postprocess()` for the closed set of supported OpenFOAM function objects. The case-local `of_cmd` and `shell` configuration is reused automatically. See [Post-processing](fields.md#post-processing) for the operation and parameter contracts.
+Use `case.postprocess()` to run the supported OpenFOAM function objects. StackNordic selects the executable in the environment configured for the case. See [OpenFOAM post-processing](fields.md#openfoam-case) for the operation contract and runtime requirements.
 
 Module names are site-specific. StackNordic accepts OpenFOAM Foundation and OpenFOAM.com runtimes. When the configured runtime family differs from an identifiable case family, inspection reports two short lines and keeps direct stored-data operations available.
 
@@ -80,7 +80,7 @@ Module names are site-specific. StackNordic accepts OpenFOAM Foundation and Open
 
 Selected time zero is included when reconstructing into a new destination.
 
-StackNordic reconstructs complete physical times from decomposed OpenFOAM cases produced by OpenFOAM Foundation or OpenFOAM.com.
+StackNordic reconstructs complete physical times from one decomposition produced by OpenFOAM Foundation or OpenFOAM.com. Use direct export to read times from multiple layouts in the same case.
 
 ### `case.reconstruct`
 

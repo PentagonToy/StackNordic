@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.2 - 2026-11-30
+
+- Select `foamPostProcess` or `postProcess` from the active OpenFOAM runtime for case operations and gradient export.
+- Parallelise Cantera reaction rates in `Dataset.compute()` across snapshots and, for ideal-gas mechanisms, cell ranges. Automatic worker selection accounts for available work, CPUs and estimated memory.
+- Preserve individual component precision and keep previously published data when a derived-field write fails.
+- Use consistent Favre weighting in variance and SGS stress.
+- Reject incomplete grouped-collated times and destinations that would replace input data. Validate grid coordinates before compiling snapshots into one HDF5 series.
 - Reuse resolved mesh addressing files during parallel dataset export.
 - Read bounded headers and reduce copies when decoding binary fields.
 - Reuse the root boundary map when staging decomposed cases for OpenFOAM.com reconstruction.

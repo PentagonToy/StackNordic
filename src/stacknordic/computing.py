@@ -131,7 +131,7 @@ class ReactionRateComputation:
 
         return (
             self.mechanism,
-            tuple(self.species_fields.items()),
+            tuple(sorted(self.species_fields.items())),
             self.temperature_field,
             self.pressure_field,
             self.density_field,
@@ -172,6 +172,9 @@ def reaction_rate_chunks(
         raise ValueError("reaction-rate fields must share one shape")
     indices = {name: gas.species_index(name) for name in first.species_fields}
     molecular_weights = gas.molecular_weights
+    state_property = "TPY" if first.pressure_field is not None else "TDY"
+    needs_density = any(definition.units == "1/s" for definition in definitions)
+    ideal_gas = gas.thermo_model == "ideal-gas"
     for start in range(0, size, chunk_cells):
         stop = min(start + chunk_cells, size)
         chunk_temperature = np.asarray(temperature[start:stop], dtype=np.float64)
@@ -192,13 +195,25 @@ def reaction_rate_chunks(
             raise ValueError(
                 "reaction-rate mass fractions must include a complete state summing to one"
             )
-        states = ct.SolutionArray(gas, stop - start)
-        state = (chunk_temperature, chunk_thermodynamic, mass_fractions)
-        if first.pressure_field is not None:
-            states.TPY = state
+        if ideal_gas:
+            # Avoid storing and restoring each ideal-gas state between queries
+            rates = np.empty_like(mass_fractions)
+            density = np.empty(stop - start) if needs_density else None
+            for cell, state in enumerate(
+                zip(chunk_temperature, chunk_thermodynamic, mass_fractions, strict=True)
+            ):
+                setattr(gas, state_property, state)
+                rates[cell] = gas.net_production_rates
+                if density is not None:
+                    density[cell] = gas.density
         else:
-            states.TDY = state
-        rates = states.net_production_rates
+            states = ct.SolutionArray(gas, stop - start)
+            setattr(
+                states, state_property,
+                (chunk_temperature, chunk_thermodynamic, mass_fractions),
+            )
+            rates = states.net_production_rates
+            density = states.density if needs_density else None
         outputs: dict[str, np.ndarray] = {}
         for definition in definitions:
             values = np.zeros(stop - start)
@@ -206,7 +221,7 @@ def reaction_rate_chunks(
                 index = gas.species_index(species)
                 values += coefficient * molecular_weights[index] * rates[:, index]
             if definition.units == "1/s":
-                values /= states.density
+                values /= density
             outputs[definition.output] = values
         yield start, stop, outputs
 
