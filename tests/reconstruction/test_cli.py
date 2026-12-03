@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from stacknordic import cli
+from stacknordic import __version__, cli
 from stacknordic.reconstruction import Reconstruction
 
 
@@ -27,7 +27,7 @@ def test_version(capsys):
     with pytest.raises(SystemExit, match="0"):
         cli.main(["--version"])
 
-    assert capsys.readouterr().out == "stacknordic 0.1.2\n"
+    assert capsys.readouterr().out == f"stacknordic {__version__}\n"
 
 
 @pytest.mark.parametrize("command", ["reconstruct", "-reconstructPar"])

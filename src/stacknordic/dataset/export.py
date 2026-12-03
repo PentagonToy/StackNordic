@@ -40,6 +40,7 @@ from ..resources import workers as _workers
 from ..selection import TimeSelection
 from ..selection import select_times as _select_times
 from ._output import preserve_source, publish_directory
+from ._result import DatasetOperations
 from .derived import gradient_source, materialise_gradients, reconstruction_fields
 from .thermodynamics import PerfectGasMixture, perfect_gas_mixture
 
@@ -53,7 +54,7 @@ _FIELD_COMPONENTS = {
 
 
 @dataclass(frozen=True, slots=True)
-class ExportedDataset:
+class ExportedDataset(DatasetOperations):
     """Summary of one dataset export."""
 
     case_dir: Path
@@ -64,27 +65,6 @@ class ExportedDataset:
     mode: str
     snapshots: int
     elapsed_seconds: float
-
-    def downsample(self, **kwargs):
-        """Downsample this exported dataset with a declared filtering contract."""
-
-        from .downsample import downsample
-
-        return downsample(dataset_dir=self.output_dir, **kwargs)
-
-    def compute(self, **kwargs):
-        """Compute and persist declared fields in this dataset."""
-
-        from .compute import compute
-
-        return compute(dataset_dir=self.output_dir, **kwargs)
-
-    def postprocess(self, **kwargs):
-        """Materialise supported operations in this Cartesian dataset."""
-
-        from .postprocess import postprocess
-
-        return postprocess(dataset_dir=self.output_dir, **kwargs)
 
 
 @dataclass(frozen=True, slots=True)

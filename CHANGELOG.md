@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
+
+- Import Cartesian HDF5 snapshots with explicit field and coordinate mappings through `Dataset.import_hdf5()`.
+- Organise the Python API reference by task and document return types alongside the corresponding workflows.
+- Require Hedgehogs 0.1.1 or later for progress displays.
 
 ## 0.1.2 - 2026-11-30
 

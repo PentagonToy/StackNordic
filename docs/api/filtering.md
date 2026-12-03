@@ -1,6 +1,13 @@
 # Filtering and downsampling
 
-`sno.Filtering` declares the physical reduction applied to each logical field. `Dataset.downsample()` applies that contract with a box or Gaussian spatial kernel.
+Choose how to reduce each logical field, then apply a box or Gaussian kernel on a Cartesian grid.
+
+| API | Use it to | Returns |
+| --- | --- | --- |
+| [`sno.Filtering(...)`](#snofiltering) | Supply a custom reduction contract | `Filtering` |
+| [`sno.Filtering.flow(...)`](#flow) | Configure an incompressible or compressible flow | `Filtering` |
+| [`sno.Filtering.combustion(...)`](#combustion) | Configure a premixed or non-premixed flame | `Filtering` |
+| [`sno.Dataset.downsample(...)`](#datasetdownsample) | Write a coarser native dataset or HDF5 time series | `DownsampledDataset` |
 
 ## `sno.Filtering`
 
@@ -26,9 +33,18 @@ sno.Filtering(
 | `energy` | `Mapping[str, str]` | `{}` | SGS stress outputs mapped to SGS kinetic-energy outputs. |
 | `specific` | `Mapping[str, str]` | `{}` | Filtered volumetric sources mapped to specific-source outputs obtained by division by filtered density. |
 
-`Filtering.flow()` provides incompressible and compressible presets. `Filtering.combustion()` provides premixed and non-premixed presets.
+A field can appear in `mean` and also supply a variance or stress. With density, the output in `mean` is the Reynolds mean and the central moment uses its own Favre mean. Without density, both terms of each central moment use unweighted spatial means.
 
-Derived moments are optional. Omitting `sgs_stress`, `sgs_energy`, `progress_variance` or `reaction_rate` performs only the requested field reductions.
+### Flow
+
+```python
+sno.Filtering.flow(
+    *, regime, velocity="U", pressure="p", density=None,
+    sgs_stress=None, sgs_energy=None,
+)
+```
+
+Choose `regime="incompressible"` for ordinary spatial means. Use `"compressible"` with a density field to Favre-filter velocity. Provide output names for the optional stress and energy terms.
 
 ```python
 filtering = sno.Filtering.flow(
@@ -40,6 +56,19 @@ filtering = sno.Filtering.flow(
     sgs_energy="k_sgs",
 )
 ```
+
+### Combustion
+
+```python
+sno.Filtering.combustion(
+    *, regime, flow, density=None, velocity="U", pressure="p", temperature="T",
+    progress=None, progress_variance=None, mixture_fraction=None,
+    mixture_fraction_variance=None, species=(), reaction_rate=None,
+    specific_reaction_rate=None, sgs_stress=None, sgs_energy=None,
+)
+```
+
+Set `progress` for `regime="premixed"` or `mixture_fraction` for `regime="non-premixed"`. Their optional variance arguments name the corresponding output. `species` names transported mass fractions. `flow="compressible"` requires `density` and uses Favre means for transported fields. `flow="incompressible"` uses ordinary means.
 
 ```python
 filtering = sno.Filtering.combustion(
@@ -57,11 +86,7 @@ filtering = sno.Filtering.combustion(
 )
 ```
 
-`flow="compressible"` requires `density` and applies Favre filtering to transported fields. `flow="incompressible"` applies ordinary spatial means; `density` may be omitted.
-
-A field can appear in `mean` and also supply a variance or stress. With density, the output in `mean` is the Reynolds mean and the central moment uses its own Favre mean. Without density, both terms of each central moment use unweighted spatial means.
-
-`reaction_rate` is filtered as a volumetric source. When `specific_reaction_rate` is provided, StackNordic derives the specific source after filtering:
+Supply `reaction_rate` to filter a volumetric source. `specific_reaction_rate` requires that source and a density field. When `specific_reaction_rate` is provided, StackNordic derives the specific source after filtering:
 
 $$
 \dot{\omega}_c = \frac{\overline{\dot{\omega}_{c,m}}}{\overline{\rho}}.
@@ -70,8 +95,9 @@ $$
 ## `Dataset.downsample`
 
 ```python
-dataset.downsample(
+sno.Dataset.downsample(
     *,
+    dataset_dir,
     factor,
     filtering,
     output_dir=None,
@@ -88,7 +114,7 @@ dataset.downsample(
 )
 ```
 
-The same operation is available as `sno.Dataset.downsample(dataset_dir=..., ...)` when the input dataset already exists on disk. `dataset_dir` may identify a native StackNordic dataset, a directory of StackNordic HDF5 snapshot packages, or one compiled StackNordic HDF5 series.
+Use `dataset.downsample(...)` to reduce a dataset returned by `case.export()`. Use the path-based call for a dataset already on disk, a directory of HDF5 packages or a compiled HDF5 series.
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -109,16 +135,11 @@ The same operation is available as `sno.Dataset.downsample(dataset_dir=..., ...)
 
 ```python
 les = dataset.downsample(
-    output_dir=LES_DIR,
+    output_dir="output/les",
     factor=(8, 8, 8),
     filtering=filtering,
-    kernel="box",
-    sigma=None,
-    boundary="reflect",
-    dtype="float32",
     n_jobs=-1,
     progress=True,
-    overwrite=False,
 )
 ```
 
@@ -130,8 +151,8 @@ Choose a destination that preserves the input dataset and its parent directories
 
 ```python
 les = sno.Dataset.downsample(
-    dataset_dir=DNS_DIR / "phi045.h5",
-    output_file=LES_DIR / "output/phi045.h5",
+    dataset_dir="output/phi045.h5",
+    output_file="output/les/phi045.h5",
     factor=(8, 8, 8),
     filtering=filtering,
     fields={
@@ -142,11 +163,9 @@ les = sno.Dataset.downsample(
         "U": "fields/U",
         "H2": "species/H2",
     },
-    kernel="box",
-    dtype="float32",
-    compression="lzf",
     n_jobs=-1,
     progress=True,
-    overwrite=False,
 )
 ```
+
+`DownsampledDataset` reports `input_dir`, `output_dir`, `output_file`, `kernel`, `factor`, `snapshots`, `n_jobs` and `elapsed_seconds`. `output_file` is set for a compiled HDF5 destination.

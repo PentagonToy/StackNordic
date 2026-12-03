@@ -1,13 +1,20 @@
 # Field computation and post-processing
 
-Declare combustion fields and apply supported spatial or temporal operations to cases and Cartesian datasets.
+Declare quantities with `Computing` or `Postprocess`, then evaluate them on an OpenFOAM case or an exported dataset.
 
-- [Field computing](#field-computing)
-- [Post-processing](#post-processing)
+| API | Use it to | Returns |
+| --- | --- | --- |
+| [`sno.Computing.progress(...)`](#snocomputingprogress) | Define a normalised progress variable | `ProgressComputation` |
+| [`sno.Computing.reaction_rate(...)`](#snocomputingreaction_rate) | Define a Cantera reaction rate | `ReactionRateComputation` |
+| [`sno.Dataset.compute(...)`](#snodatasetcompute) | Store declared quantities in a Cartesian dataset | `ComputedDataset` |
+| [`case.compute(...)`](openfoam.md#casecompute) | Store single-species progress variables as OpenFOAM fields | `ComputedFields` |
+| [`sno.Postprocess.*(...)`](#operations) | Declare an operation such as a gradient | `PostprocessOperation` |
+| [`case.postprocess(...)`](#openfoam-case) | Run OpenFOAM field operations | `PostprocessedCase` |
+| [`sno.Dataset.postprocess(...)`](#cartesian-dataset) | Run field operations on a Cartesian dataset | `PostprocessedDataset` |
 
 ## Field computing
 
-`sno.Computing` declares progress variables and reaction rates for evaluation before filtering. Use `Dataset.compute()` to store these fields in a Cartesian dataset. Use [`case.compute()`](openfoam.md#case-inspection-and-runtime) to write a single-species progress variable into an OpenFOAM case.
+Use [`Dataset.compute()`](#snodatasetcompute) to store both kinds of quantity in a Cartesian dataset. [`case.compute()`](openfoam.md#casecompute) writes a single-species progress variable into an OpenFOAM case.
 
 ### `sno.Computing.progress`
 
@@ -108,9 +115,26 @@ Selecting `units="1/s"` returns the corresponding specific source $\dot{\omega}/
 
 Definitions that share the mechanism, species fields, temperature field and pressure or density field use one Cantera state evaluation per cell chunk.
 
+### Inspect a computation
+
+| Member | Meaning |
+| --- | --- |
+| `output` | Logical name of the written field |
+| `inputs` | Logical fields supplied to the computation |
+| `evaluate(field)` | Compute an array in memory. The callable `field(name)` supplies an input array. |
+| `manifest()` | Dictionary of inputs, coefficients and physical provenance |
+| `state_key()` | On a reaction-rate declaration, identifies the Cantera state shared by compatible computations |
+
 ### `sno.Dataset.compute`
 
-Compute the declared fields for every snapshot in an exported Cartesian dataset. Each definition must name the logical scalar fields it reads and a unique output field.
+Compute the declared fields for every snapshot in an exported Cartesian dataset. Each definition must name the logical scalar fields it reads and a unique output field. Use `dataset.compute(...)` when you have an `ExportedDataset`.
+
+```python
+sno.Dataset.compute(
+    *, dataset_dir, computations, dtype=None,
+    n_jobs=None, progress=False, overwrite=False,
+)
+```
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -121,7 +145,7 @@ Compute the declared fields for every snapshot in an exported Cartesian dataset.
 | `progress` | `bool` | `False` | Show progress by completed cell range, chunk or whole snapshot, according to the selected execution path. |
 | `overwrite` | `bool` | `False` | Allow replacement of existing output fields. |
 
-Workers for ideal-gas Cantera mechanisms take contiguous cell ranges from a queue shared across snapshots. Small snapshots and computations with a nonideal mechanism use whole snapshots as tasks. Worker limits account for available tasks and CPUs. Automatic selection also uses estimated memory, including applicable Slurm CPU and cgroup memory limits. Set `n_jobs=1` to run serially. The `ComputedDataset` result reports the dataset directory, output fields, snapshot count, worker count and elapsed time.
+Workers for ideal-gas Cantera mechanisms take contiguous cell ranges from a queue shared across snapshots. Small snapshots and computations with a nonideal mechanism use whole snapshots as tasks. Worker limits account for available tasks and CPUs. Automatic selection also uses estimated memory, including applicable Slurm CPU and cgroup memory limits. Set `n_jobs=1` to run serially. Use `ComputedDataset.fields` to see the logical fields written. The summary also exposes `dataset_dir`, `snapshots`, `n_jobs` and `elapsed_seconds`.
 
 Resolve field filenames through `info.json`. When replacing fields, StackNordic publishes the new filenames and dtypes together after writing the arrays.
 
@@ -161,11 +185,11 @@ computed = sno.Dataset.compute(
 
 ## Post-processing
 
-`sno.Postprocess` declares the supported field operations. A declaration can be executed by `case.postprocess()` through OpenFOAM or by `dataset.postprocess()` on an exported Cartesian dataset.
+`sno.Postprocess` declares the supported field operations. A declaration records its `kind`, input `field` and `outputs`. Run it with `case.postprocess()` through OpenFOAM or with `sno.Dataset.postprocess()` on a Cartesian dataset.
 
 ### Operations
 
-| Factory | Default output | OpenFOAM case | Cartesian dataset | Definition |
+| `sno.Postprocess` factory | Default output | OpenFOAM case | Cartesian dataset | Definition |
 | --- | --- | --- | --- | --- |
 | `grad(field=..., output=None)` | `grad<field>` | yes | yes | Spatial gradient of a scalar or vector field. |
 | `div(field=..., output=None)` | `div<field>` | yes | yes | Divergence of a vector field. |
@@ -179,7 +203,7 @@ computed = sno.Dataset.compute(
 | `write_cell_centres(output="C")` | `C` | yes | yes | Cell-centre coordinates. |
 | `write_cell_volumes(output="V")` | `V` | yes | yes | Cell volumes. |
 
-The OpenFOAM implementations of `vorticity`, `Q`, and `Lambda2` currently require the conventional velocity field `U`. Dataset-native implementations accept another three-component field explicitly. `components()` accepts custom output names and requires one name per component.
+All factory arguments are keyword-only. The OpenFOAM implementations of `vorticity`, `Q`, and `Lambda2` currently require the conventional velocity field `U`. Dataset-native implementations accept another three-component field explicitly. `components()` accepts custom output names and requires one name per component.
 
 ### OpenFOAM case
 
@@ -212,11 +236,10 @@ result = case.postprocess(
     times=(0.0, 0.1),
     n_jobs=4,
     progress=True,
-    overwrite=False,
 )
 ```
 
-This path requires reconstructed time directories. StackNordic looks in `FOAM_APPBIN` and then in `PATH` after applying the case's environment setup. Use the same operation declarations with Foundation 14's `foamPostProcess` and OpenFOAM.com's `postProcess`.
+`PostprocessedCase` exposes `case_dir`, `fields`, `times`, `n_jobs` and `elapsed_seconds`. This path requires reconstructed time directories. StackNordic looks in `FOAM_APPBIN` and then in `PATH` after applying the case's environment setup. Use the same operation declarations with Foundation 14's `foamPostProcess` and OpenFOAM.com's `postProcess`.
 
 The Foundation utility writes cell volumes as `Vc`. StackNordic publishes that field under the requested name, with `V` as the default.
 
@@ -225,8 +248,9 @@ The offline utilities in Foundation 14 and OpenFOAM.com v2606 reject `ddt` and S
 ### Cartesian dataset
 
 ```python
-dataset.postprocess(
+sno.Dataset.postprocess(
     *,
+    dataset_dir,
     operations,
     n_jobs=None,
     progress=False,
@@ -236,6 +260,7 @@ dataset.postprocess(
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `dataset_dir` | `str \| Path` | Required | Exported Cartesian dataset directory |
 | `operations` | `Sequence[PostprocessOperation]` | Required | Operations created by `sno.Postprocess`. |
 | `n_jobs` | `int \| None` | `None` | Concurrent snapshot/operation jobs. `-1` uses the available CPU and work limits. |
 | `progress` | `bool` | `False` | Show a Hedgehogs progress display. |
@@ -250,8 +275,9 @@ result = dataset.postprocess(
     ),
     n_jobs=-1,
     progress=True,
-    overwrite=False,
 )
 ```
+
+The example uses `dataset` returned by `case.export()`. Both call forms return `PostprocessedDataset` with `dataset_dir`, `fields`, `snapshots` and `elapsed_seconds`.
 
 Dataset-native post-processing is intentionally limited to single-block Cartesian DNS or LES data with `Nxyz` and one-dimensional cell-centre coordinates. It rejects cell-indexed, moving, curvilinear, unstructured, and topology-changing datasets rather than inferring invalid geometry.

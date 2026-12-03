@@ -8,6 +8,7 @@ from .dataset import (
     Dataset,
     DownsampledDataset,
     ExportedDataset,
+    ImportedDataset,
     PackagedDataset,
     PostprocessedDataset,
 )
@@ -17,7 +18,7 @@ from .openfoam.write import ComputedFields
 from .postprocess import Postprocess, PostprocessOperation
 from .reconstruction import Reconstruction, reconstruct
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 OpenFOAM = openfoam
 
@@ -30,6 +31,7 @@ __all__ = [
     "DownsampledDataset",
     "ExportedDataset",
     "Filtering",
+    "ImportedDataset",
     "OpenFOAM",
     "PackagedDataset",
     "Postprocess",

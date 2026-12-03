@@ -1,9 +1,14 @@
 # OpenFOAM cases and reconstruction
 
-Inspect stored cases, configure the runtime and reconstruct selected physical times.
+Open a stored case to inspect its times and choose the runtime for OpenFOAM commands.
 
-- [Case inspection and runtime](#case-inspection-and-runtime)
-- [Reconstruction](#reconstruction)
+| API | Use it to | Returns |
+| --- | --- | --- |
+| [`sno.OpenFOAM.case(...)`](#case-inspection-and-runtime) | Inspect a case and select its runtime | Case handle |
+| [`case.reconstruct(...)`](#reconstruction) | Reconstruct selected times and fields | `Reconstruction` |
+| [`case.export(...)`](dataset.md#dataset-export) | Export stored fields as arrays | `ExportedDataset` |
+| [`case.compute(...)`](#casecompute) | Write progress-variable fields into the case | `ComputedFields` |
+| [`case.postprocess(...)`](fields.md#openfoam-case) | Apply OpenFOAM function objects | `PostprocessedCase` |
 
 ## Case inspection and runtime
 
@@ -11,7 +16,7 @@ Inspect stored cases, configure the runtime and reconstruct selected physical ti
 
 ```python
 case = sno.OpenFOAM.case(
-    case_dir=CASE_DIR,
+    case_dir="cases/TaylorGreenVortex3D",
     of_cmd="openfoam/2512",
     shell="bash",
 )
@@ -23,12 +28,21 @@ case = sno.OpenFOAM.case(
 | `of_cmd` | `str \| None` | `None` | Environment setup command for this case. `None` inherits the active environment. Module shorthands such as `openfoam-org/14` and `openfoam/2512` expand to `module load` commands. |
 | `shell` | `str` | `"bash"` | Shell used to evaluate `of_cmd`. |
 
-The returned case exposes `family`, `source_versions`, `reconstructed_times`, `decomposed_times`, `processor_count`, and `collated`. When complete times use different decompositions, the last two properties describe the latest complete decomposed time. Direct export selects the layout for each time.
+| Case member | Meaning |
+| --- | --- |
+| `case_dir` | Resolved source case path |
+| `family`, `source_versions` | Detected OpenFOAM family and source versions |
+| `reconstructed_times`, `decomposed_times` | Complete physical times in the root case and processor data, respectively |
+| `processor_count`, `collated` | Rank count and collated status of the latest complete decomposed time |
+
+Direct export selects the layout separately for each time. The configured runtime is used for OpenFOAM commands. If its family differs from the case family, inspection reports the mismatch and direct reads remain available.
+
+### `case.compute()`
 
 Use `case.compute()` to write derived fields into the existing reconstructed, `processorN`, or collated layout. The generated files are valid OpenFOAM volume fields and are immediately available to `case.export()`.
 
 ```python
-sno.OpenFOAM.case(...).compute(
+case.compute(
     *,
     computations,
     times=None,
@@ -47,40 +61,23 @@ sno.OpenFOAM.case(...).compute(
 | `overwrite` | `bool` | `False` | Replace an existing output field after the replacement is complete. |
 
 ```python
-computed = case.compute(
-    computations=(progress,),
-    times=None,
-    n_jobs=-1,
-    progress=True,
-    overwrite=False,
-)
+# Use a progress declaration from sno.Computing.progress(...)
+computed = case.compute(computations=(progress,), progress=True)
+print(computed.fields, computed.times)
 
 dataset = case.export(
-    output_dir=DATASET_DIR,
+    output_dir="output/progress",
     fields={"H2": "YH2", "c": "c"},
-    times=None,
-    dtype="float32",
-    mode="direct",
-    metadata=None,
-    n_jobs=-1,
-    progress=True,
-    overwrite=False,
 )
 ```
 
 Each output is committed atomically beside its source fields. Existing source fields are never rewritten. Explicit scalar boundary values are transformed with the same definition as the internal field, while the source patch structure and boundary types are retained. Computing a field does not rewrite a site-specific decomposition into a different layout.
 
-See [Dataset export](dataset.md) for the complete `case.export()` parameter contract.
-
-Use `case.postprocess()` to run the supported OpenFOAM function objects. StackNordic selects the executable in the environment configured for the case. See [OpenFOAM post-processing](fields.md#openfoam-case) for the operation contract and runtime requirements.
-
-Module names are site-specific. StackNordic accepts OpenFOAM Foundation and OpenFOAM.com runtimes. When the configured runtime family differs from an identifiable case family, inspection reports two short lines and keeps direct stored-data operations available.
+`ComputedFields` reports `case_dir`, `fields`, `times`, `n_jobs` and `elapsed_seconds`. See [progress-variable declarations](fields.md#snocomputingprogress) and [dataset export](dataset.md#dataset-export).
 
 ## Reconstruction
 
-Selected time zero is included when reconstructing into a new destination.
-
-StackNordic reconstructs complete physical times from one decomposition produced by OpenFOAM Foundation or OpenFOAM.com. Use direct export to read times from multiple layouts in the same case.
+Reconstruct complete physical times from one decomposition. Time zero is included when selected and absent from the destination. Use [direct export](dataset.md#dataset-export) to read stored fields from multiple layouts in the same case.
 
 ### `case.reconstruct`
 
@@ -95,7 +92,7 @@ case.reconstruct(
 )
 ```
 
-Reconstructs selected fields and physical times from consecutive `processor0` to `processorN` directories with the runtime configured by `sno.OpenFOAM.case()`.
+This uses the runtime configured by `sno.OpenFOAM.case()`. The function `sno.reconstruct(case_dir=..., ...)` accepts the same options plus `case_dir` and uses the active OpenFOAM environment.
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -124,7 +121,14 @@ result = case.reconstruct(
 )
 ```
 
-The return value is an immutable `Reconstruction` summary containing the source case, output directory, processor count, reconstructed and skipped times, fields, detected source identity, worker count, and elapsed time.
+| `Reconstruction` member | Meaning |
+| --- | --- |
+| `case_dir`, `output_dir` | Source and destination paths |
+| `processor_count`, `fields` | Decomposition size and field selection |
+| `reconstructed_times`, `skipped_times` | Times written and selected times already present in the destination |
+| `source_family`, `source_versions` | Detected source identity |
+| `runtime_family`, `runtime_version` | Detected reconstruction runtime |
+| `n_jobs`, `elapsed_seconds` | Worker count and elapsed time |
 
 Each worker runs one `reconstructPar -time ...` process across every processor directory. `n_jobs` controls concurrent times, not the number of OpenFOAM ranks.
 
@@ -155,4 +159,4 @@ stacknordic reconstruct \
     --progress
 ```
 
-Use `--time-range START END` for an inclusive range. The OpenFOAM-style alias `stacknordic -reconstructPar` accepts the same options.
+Use `--time-range START END` for an inclusive range. The OpenFOAM-style alias `stacknordic -reconstructPar` accepts the same options. Use `stacknordic reconstruct --help` for option details or `stacknordic --version` for the installed version.

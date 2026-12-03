@@ -1,6 +1,6 @@
 # Installation
 
-Install StackNordic from PyPI, check the Python environment, then choose a stored-data or OpenFOAM workflow. StackNordic works independently of FoamNordic and requires no FoamNordic integration build.
+StackNordic runs on its own. Install the Python package for stored-data workflows and activate OpenFOAM when you need its utilities.
 
 ## Before starting
 
@@ -69,7 +69,7 @@ The commands should report the installed version, available commands and package
 
 ### Read stored data
 
-Case inspection, direct reads of stored fields and operations on exported datasets do not require an active OpenFOAM runtime. Inspect an existing case without launching a solver:
+Case inspection, direct field reads and [Cartesian HDF5 import](api/dataset.md#hdf5-import) work with the Python package alone. Inspect an existing case with the following commands.
 
 ```python
 import stacknordic as sno

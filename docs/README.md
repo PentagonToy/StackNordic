@@ -8,8 +8,9 @@
 | Task | Guide |
 | --- | --- |
 | Install Python and configure OpenFOAM | [Installation](installation.md) |
+| Find a Python function by task | [API reference](api/README.md) |
 | Inspect or reconstruct a stored case | [OpenFOAM cases](api/openfoam.md) |
-| Export fields, package snapshots or compile HDF5 | [Case-to-dataset example](tutorials/case-to-dataset.md) and [dataset API](api/dataset.md) |
+| Export fields, import HDF5 or package a time series | [Dataset API](api/dataset.md) and [case-to-dataset example](tutorials/case-to-dataset.md) |
 | Compute fields, filter or downsample data | [Field operations](api/fields.md) and [filtering](api/filtering.md) |
 | Check input layouts and reduction rules | [Architecture](architecture/principles.md) |
 | Verify numerical results or performance | [Validation](benchmarks/README.md) and [developer checks](developer/verification.md) |

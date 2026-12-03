@@ -1,28 +1,36 @@
 # Python API reference
 
-StackNordic inspects stored OpenFOAM cases, reconstructs selected times and prepares datasets. Examples use `import stacknordic as sno`. OpenFOAM retains mesh, field and boundary semantics.
+Use StackNordic to inspect stored OpenFOAM results, export fields and prepare datasets for analysis. Start with a case when reading OpenFOAM files or with `Dataset` when you already have exported data.
 
-## Public namespace
+## Find an API by task
 
-| Group | Main API | Use it for |
+| Task | Reference | Public API |
 | --- | --- | --- |
-| Stored cases | `OpenFOAM.case`, `case.reconstruct`, `case.export` | Inspect, reconstruct and export existing results |
-| Dataset storage | `Dataset.package`, `Dataset.compile` | Package Cartesian snapshots and compile time series |
-| Derived fields | `Computing`, `Dataset.compute`, `case.compute` | Declare and evaluate progress variables and reaction rates |
-| Field operations | `Postprocess`, `case.postprocess`, `dataset.postprocess` | Apply supported spatial and temporal operations |
-| Reduction | `Filtering`, `dataset.downsample`, `Dataset.downsample` | Declare physical reductions and produce coarser datasets |
+| Inspect stored times and set an OpenFOAM runtime | [Open a case](openfoam.md#case-inspection-and-runtime) | `OpenFOAM.case` |
+| Reconstruct fields from processor directories | [Reconstruct a case](openfoam.md#reconstruction) | `case.reconstruct`, `reconstruct` |
+| Bring an existing Cartesian HDF5 file into StackNordic | [HDF5 import](dataset.md#hdf5-import) | `Dataset.import_hdf5` |
+| Export selected fields as arrays | [Dataset export](dataset.md#dataset-export) | `case.export`, `Dataset.export` |
+| Package snapshots or combine them into one HDF5 file | [Dataset storage](dataset.md#snapshot-packaging) | `Dataset.package`, `Dataset.compile` |
+| Compute progress variables or reaction rates | [Field computation](fields.md#field-computing) | `Computing`, `case.compute`, `Dataset.compute` |
+| Compute gradients, vorticity or other field quantities | [Post-processing](fields.md#post-processing) | `Postprocess`, `case.postprocess`, `Dataset.postprocess` |
+| Filter fields and reduce Cartesian resolution | [Filtering and downsampling](filtering.md) | `Filtering`, `Dataset.downsample` |
+| Reconstruct a case from the terminal | [Command line](openfoam.md#command-line) | `stacknordic reconstruct` |
 
-## Reference map
+[`ExportedDataset`](dataset.md#exporteddataset) and [`ImportedDataset`](dataset.md#hdf5-import) both provide `compute()`, `postprocess()` and `downsample()`. These methods use the result's output directory as the input.
 
-| Task | Reference |
-| --- | --- |
-| Inspect cases, configure a runtime or reconstruct times | [OpenFOAM cases and reconstruction](openfoam.md) |
-| Export arrays, package snapshots or compile HDF5 | [Dataset export and storage](dataset.md) |
-| Compute progress variables, reaction rates or field operations | [Field computation and post-processing](fields.md) |
-| Filter and downsample with declared physical rules | [Filtering and downsampling](filtering.md) |
+## Explore the API in Python
+
+```python
+import stacknordic as sno
+
+dir(sno)
+dir(sno.Dataset)
+help(sno.OpenFOAM.case)
+help(sno.Filtering.flow)
+```
 
 ## Reference conventions
 
-Signatures mark keyword-only arguments with `*`. Paths accept strings or `Path` objects. `times=None` selects all complete times, a tuple selects an inclusive range and a list selects exact values. Worker limits and overwrite behaviour are documented per operation.
+Signatures mark keyword-only arguments with `*`. Paths accept strings or `pathlib.Path` objects. For OpenFOAM time selection, use `None` for all complete times available to the operation, `(start, end)` for an inclusive range, or `[t1, t2]` for exact stored times.
 
-Export, storage and reduction operations return result summaries. A reconstruction also returns its source identity, selected times and execution details. Data-changing operations require explicit fields or declarations; names alone do not choose physical reduction rules. See [Stored-data layout](../architecture/data-layout.md) for geometry constraints and [Dataset workflow](../architecture/workflow.md) for provenance and publication.
+Use [Case to dataset](../tutorials/case-to-dataset.md) for a complete example and [Stored-data layout](../architecture/data-layout.md) to check geometry and file-format requirements.

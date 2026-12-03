@@ -1,6 +1,6 @@
 # Dataset workflow
 
-StackNordic provides one route from stored OpenFOAM results to analysis-ready DNS and LES data:
+Start with a stored OpenFOAM case or [import Cartesian HDF5 snapshots](../api/dataset.md#hdf5-import). Both routes produce the dataset used by field computation and filtering.
 
 ```text
 OpenFOAM case
